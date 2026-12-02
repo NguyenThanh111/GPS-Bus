@@ -14,7 +14,7 @@
 3. Với mỗi chuyến chưa có đường đi trong cache, **System** truy vấn OSRM (`overview=full&geometries=geojson`) theo chuỗi tọa độ các trạm để lấy đường gấp khúc bám mặt đường thật (nếu OSRM lỗi/timeout quá 2.5s thì tự động nối nội suy mượt qua các trạm). Khoảng cách tích lũy `distanceFromStartKm` của từng trạm và `totalDistanceKm` được tính bằng tổng Haversine dọc theo `routeLineString.coordinates` (`0.00m` sai số trượt).
 4. Trong chế độ `LIVE`, bộ hẹn giờ tự động gọi lại `GET /api/fbus/active-trips` mỗi **30 giây** (hoặc ngay khi bấm nút **Làm mới chuyến**):
    - Chuyến mới xuất hiện → khởi tạo thêm xe tương ứng ở trạm đầu (`stopOrder = 1`).
-   - Chuyến đang chạy (`tripId` trùng khớp) → **bảo toàn toàn bộ trạng thái động của Worker** gồm `progressKm`, `status`, `currentStopOrder`, `fuelLevelPct`, `manualTrafficJam` (không bị reset hay giật lùi khi làm mới danh sách).
+   - Chuyến đang chạy (`tripId` trùng khớp) → **bảo toàn toàn bộ trạng thái động của Worker** gồm `progressKm`, `status`, `remainingDwellSec`, `currentStopOrder`, `fuelLevelPct`, `manualTrafficJam` (không bị reset hay giật lùi khi làm mới danh sách).
    - Chuyến đã đóng/hủy (không còn trong `active-trips` khi HTTP `200 OK`) → ngừng bắn ping và ẩn khỏi danh sách đang chạy.
    - Nếu `active-trips` trả lỗi **`5xx` / timeout / lỗi mạng** → **giữ nguyên đoàn xe hiện tại** (không xóa trắng bản đồ) và hiện cảnh báo trạng thái nhẹ trong `SimulatorDock`.
 
@@ -66,6 +66,7 @@
 4. Khi xe chạm trạm cuối cùng (ví dụ `FPTU Campus`):
    - Dừng trả khách **`10 giây`** (giờ mô phỏng).
    - Nếu công tắc **`Auto-Loop`** đang bật (mặc định `ON`) và xe còn xăng (`fuelLevelPct > 0`): đặt lại xe về trạm đầu (`stopOrder = 1`, `progressKm = 0`, `currentStopOrder = 2`) để đoàn xe tiếp tục vận hành xuyên suốt buổi bảo vệ. Trên bản đồ 60fps, khi `nextProgressKm < prevProgressKm`, marker nhảy tức thì (instant snap) về trạm 1 trong 1 khung hình thay vì trượt ngược băng qua thành phố.
+   - Nếu `Auto-Loop = ON` nhưng xe vừa cạn xăng tại bến cuối (`fuelLevelPct <= 0`): thoát `DWELLING` và giữ xe dừng tại bến cuối (`speedKmh = 0`, nhãn đỏ `"Hết xăng (0%)"` + nút `"Đổ đầy 100%"`); khi bấm `"Đổ đầy 100%"` xe lập tức quay vòng về trạm 1 (instant snap) và chạy tiếp, hoặc bấm `"Chạy lại từ đầu"` để khôi phục xăng mặc định và quay về trạm 1.
    - Nếu `Auto-Loop` tắt (`OFF`): xe chuyển sang `COMPLETED`, dừng tại bến cuối và ngừng bắn `/ping` cho tới khi bấm **Chạy lại từ đầu**.
 
 ---
@@ -89,10 +90,11 @@ stateDiagram-v2
     RUNNING --> PAUSED: "Bấm Tạm dừng"
     PAUSED --> RUNNING: "Bấm Tiếp tục"
     RUNNING --> RUNNING: "fuelLevelPct <= 0 -> Dừng (speedKmh = 0, nhãn 'Hết xăng (0%)', đợi 'Đổ đầy 100%')"
-    RUNNING --> DWELLING: "Cắt cung 1D: prevProgressKm < stop.distanceFromStartKm <= nextProgressKm (speedKmh = 0)"
+    RUNNING --> DWELLING: "Cắt cung 1D: prevProgressKm < stop.distanceFromStartKm && nextProgressKm >= stop.distanceFromStartKm (speedKmh = 0)"
     DWELLING --> RUNNING: "Trạm giữa: hết 5s dừng -> currentStopOrder + 1"
     DWELLING --> COMPLETED: "Trạm cuối: hết 10s dừng & Auto-Loop = OFF"
     DWELLING --> RUNNING: "Trạm cuối: hết 10s dừng, Auto-Loop = ON & fuel > 0 (Reset trạm 1, instant snap)"
+    DWELLING --> RUNNING: "Trạm cuối: hết 10s dừng, Auto-Loop = ON & fuel <= 0 -> Dừng (speedKmh = 0, 'Hết xăng (0%)', chờ 'Đổ đầy 100%' để reset trạm 1)"
     COMPLETED --> RUNNING: "Bấm Chạy lại từ đầu (khôi phục xăng mặc định)"
 ```
 
