@@ -5,21 +5,21 @@ import "./globals.css";
 const displayFont = Plus_Jakarta_Sans({
   subsets: ["latin", "vietnamese"],
   weight: ["600", "700", "800"],
-  variable: "--font-display",
+  variable: "--font-jakarta",
   display: "swap",
 });
 
 const sansFont = Public_Sans({
   subsets: ["latin", "vietnamese"],
   weight: ["400", "500", "600"],
-  variable: "--font-sans",
+  variable: "--font-public-sans",
   display: "swap",
 });
 
 const monoFont = JetBrains_Mono({
   subsets: ["latin", "vietnamese"],
   weight: ["500", "600"],
-  variable: "--font-mono",
+  variable: "--font-jetbrains-mono",
   display: "swap",
 });
 
@@ -39,7 +39,7 @@ export default function RootLayout({
       lang="vi"
       className={`${displayFont.variable} ${sansFont.variable} ${monoFont.variable}`}
     >
-      <body className="min-h-[100dvh] overflow-x-hidden bg-[var(--color-canvas)] font-sans text-[var(--color-fpt-navy)] antialiased">
+      <body className="min-h-[100dvh] overflow-x-hidden bg-canvas font-sans text-fpt-navy antialiased">
         {children}
       </body>
     </html>

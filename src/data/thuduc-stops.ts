@@ -76,6 +76,8 @@ export const STATION_ALIASES: Readonly<Record<string, string>> = {
   vgp: "LOC-VGP",
   vinhomes: "LOC-VGP",
   "vinhomes grand park": "LOC-VGP",
+  "vinhomes grand park q9": "LOC-VGP",
+  "vinhomes grand park quan 9": "LOC-VGP",
   "vinhomes gp": "LOC-VGP",
   // LOC-KTXA
   "loc ktxa": "LOC-KTXA",
@@ -83,6 +85,7 @@ export const STATION_ALIASES: Readonly<Record<string, string>> = {
   "ktx a": "LOC-KTXA",
   "ktx khu a": "LOC-KTXA",
   "ktx khu a dhqg": "LOC-KTXA",
+  "ktx khu a dhqg hcm": "LOC-KTXA",
   "ky tuc xa khu a": "LOC-KTXA",
   "ky tuc xa khu a dhqg": "LOC-KTXA",
   // LOC-KTXB
@@ -91,6 +94,7 @@ export const STATION_ALIASES: Readonly<Record<string, string>> = {
   "ktx b": "LOC-KTXB",
   "ktx khu b": "LOC-KTXB",
   "ktx khu b dhqg": "LOC-KTXB",
+  "ktx khu b dhqg hcm": "LOC-KTXB",
   "ky tuc xa khu b": "LOC-KTXB",
   "ky tuc xa khu b dhqg": "LOC-KTXB",
   // LOC-NTTD
@@ -116,11 +120,16 @@ export const STATION_ALIASES: Readonly<Record<string, string>> = {
   fptu: "LOC-FPTU",
   "fptu campus": "LOC-FPTU",
   "fptu campus khu cnc": "LOC-FPTU",
+  "fptu campus khu cong nghe cao": "LOC-FPTU",
   "fptu trong dong": "LOC-FPTU",
+  "sanh trong dong": "LOC-FPTU",
+  "trong dong fptu": "LOC-FPTU",
   "fpt campus": "LOC-FPTU",
   "fpt university": "LOC-FPTU",
   "fptu hcm": "LOC-FPTU",
   "dai hoc fpt": "LOC-FPTU",
+  "dai hoc fpt hcm": "LOC-FPTU",
+  "dai hoc fpt tp hcm": "LOC-FPTU",
   "dh fpt": "LOC-FPTU",
   "truong dai hoc fpt": "LOC-FPTU",
 };
@@ -147,8 +156,8 @@ export function buildRouteKey(stops: readonly RouteKeyStopInput[]): string {
         resolveCanonicalLocationId(stop.name);
       if (canonical) return canonical;
       if (stop.locationId?.trim()) return stop.locationId.trim();
-      if (typeof stop.lat === "number" && typeof stop.lng === "number") {
-        return `${stop.lat.toFixed(5)},${stop.lng.toFixed(5)}`;
+      if (Number.isFinite(stop.lat) && Number.isFinite(stop.lng)) {
+        return `${(stop.lat as number).toFixed(5)},${(stop.lng as number).toFixed(5)}`;
       }
       return stop.name?.trim() || "UNKNOWN";
     })

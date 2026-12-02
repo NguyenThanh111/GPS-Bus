@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import osrmCacheJson from "@/data/thuduc-osrm-cache.json";
 import { PREBAKED_ROUTE_KEYS } from "@/data/thuduc-stops";
 import {
+  alignStopsToPolylineVertices,
   DEFAULT_BEARING_LOOK_KM,
   haversineKm,
   indexPolyline,
@@ -161,5 +162,46 @@ describe("polyline engine", () => {
 
     const posInfSample = samplePolylineAtKm(shortLine, Number.POSITIVE_INFINITY);
     expect(posInfSample.clampedKm).toBe(shortLine.totalDistanceKm);
+
+    // Non-positive or NaN lookDistKm falls back to DEFAULT_BEARING_LOOK_KM instead of snapping to 0° or flipping 180°
+    const eastLine = indexPolyline([
+      [106.78, 10.85],
+      [106.79, 10.85],
+    ]);
+    expect(samplePolylineAtKm(eastLine, 0.5, undefined, 0).headingDeg).toBe(90);
+    expect(samplePolylineAtKm(eastLine, 0.5, undefined, -0.015).headingDeg).toBe(90);
+    expect(samplePolylineAtKm(eastLine, 0.5, undefined, Number.NaN).headingDeg).toBe(90);
+
+    // Non-finite coordinates are rejected explicitly
+    expect(() =>
+      indexPolyline([
+        [Number.NaN, 10.85],
+        [106.79, 10.85],
+      ]),
+    ).toThrow();
+    expect(() =>
+      indexPolyline([
+        [106.78, 10.85],
+        [106.79, Number.POSITIVE_INFINITY],
+      ]),
+    ).toThrow();
+  });
+
+  it("disambiguates repeated road vertices on out-and-back routes using expected leg distances", () => {
+    // Route visits node B ([106.79, 10.85]) twice: once at vertex 1 (~1.09 km) and again at vertex 3 (~3.28 km)
+    const outAndBack: LngLatTuple[] = [
+      [106.78, 10.85], // v0: A (0 km)
+      [106.79, 10.85], // v1: B first pass (~1.09 km)
+      [106.8, 10.85], // v2: turnaround (~2.19 km)
+      [106.79, 10.85], // v3: B second pass (~3.28 km)
+      [106.79, 10.86], // v4: C (~4.39 km)
+    ];
+    const indexed = indexPolyline(outAndBack);
+    const waypoints: LngLatTuple[] = [outAndBack[0], outAndBack[3], outAndBack[4]];
+    const expectedDistancesKm = [0, indexed.cumKm[3], indexed.totalDistanceKm];
+
+    const aligned = alignStopsToPolylineVertices(indexed, waypoints, expectedDistancesKm);
+    expect(aligned.stopVertexIndices).toEqual([0, 3, 4]);
+    expect(aligned.stopDistancesKm[1]).toBe(indexed.cumKm[3]);
   });
 });

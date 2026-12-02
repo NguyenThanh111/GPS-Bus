@@ -27,30 +27,77 @@ interface OsrmRouteApiResponse {
   routes?: Array<{
     geometry?: {
       type?: string;
-      coordinates?: LngLatTuple[];
+      coordinates?: unknown[];
     };
+    legs?: Array<{
+      distance?: number;
+    }>;
   }>;
   waypoints?: Array<{
-    location?: LngLatTuple;
+    location?: unknown;
   }>;
+}
+
+function isValidCoordinateTuple(value: unknown): value is LngLatTuple {
+  return (
+    Array.isArray(value) &&
+    value.length >= 2 &&
+    typeof value[0] === "number" &&
+    typeof value[1] === "number" &&
+    Number.isFinite(value[0]) &&
+    Number.isFinite(value[1])
+  );
+}
+
+function isValidRouteGeometry(value: unknown): value is RouteGeometry {
+  if (!value || typeof value !== "object") return false;
+  const candidate = value as Partial<RouteGeometry>;
+  if (
+    typeof candidate.routeKey !== "string" ||
+    !Array.isArray(candidate.coordinates) ||
+    candidate.coordinates.length < 2 ||
+    !Array.isArray(candidate.stopDistancesKm) ||
+    !Array.isArray(candidate.stopVertexIndices) ||
+    candidate.stopDistancesKm.length < 2 ||
+    candidate.stopDistancesKm.length !== candidate.stopVertexIndices.length ||
+    typeof candidate.totalDistanceKm !== "number" ||
+    !Number.isFinite(candidate.totalDistanceKm) ||
+    candidate.totalDistanceKm < 0
+  ) {
+    return false;
+  }
+
+  for (const coord of candidate.coordinates) {
+    if (!isValidCoordinateTuple(coord)) return false;
+  }
+
+  const maxIdx = candidate.coordinates.length - 1;
+  for (let i = 0; i < candidate.stopVertexIndices.length; i += 1) {
+    const idx = candidate.stopVertexIndices[i];
+    const dist = candidate.stopDistancesKm[i];
+    if (
+      typeof idx !== "number" ||
+      !Number.isInteger(idx) ||
+      idx < 0 ||
+      idx > maxIdx ||
+      typeof dist !== "number" ||
+      !Number.isFinite(dist) ||
+      dist < 0
+    ) {
+      return false;
+    }
+  }
+
+  return true;
 }
 
 function readFromLocalStorage(routeKey: string): RouteGeometry | null {
   if (typeof window === "undefined") return null;
   try {
-    const raw = window.localStorage.getItem(`${LOCAL_STORAGE_PREFIX}${routeKey}`);
+    const raw = window.localStorage?.getItem(`${LOCAL_STORAGE_PREFIX}${routeKey}`);
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as RouteGeometry;
-    if (
-      !parsed ||
-      !Array.isArray(parsed.coordinates) ||
-      parsed.coordinates.length < 2 ||
-      !Array.isArray(parsed.stopDistancesKm) ||
-      !Array.isArray(parsed.stopVertexIndices)
-    ) {
-      return null;
-    }
-    return parsed;
+    const parsed: unknown = JSON.parse(raw);
+    return isValidRouteGeometry(parsed) ? parsed : null;
   } catch {
     return null;
   }
@@ -59,7 +106,7 @@ function readFromLocalStorage(routeKey: string): RouteGeometry | null {
 function writeToLocalStorage(routeKey: string, geometry: RouteGeometry): void {
   if (typeof window === "undefined") return;
   try {
-    window.localStorage.setItem(`${LOCAL_STORAGE_PREFIX}${routeKey}`, JSON.stringify(geometry));
+    window.localStorage?.setItem(`${LOCAL_STORAGE_PREFIX}${routeKey}`, JSON.stringify(geometry));
   } catch {
     // Ignore quota / cross-site iframe storage errors
   }
@@ -165,7 +212,9 @@ export async function resolveRouteGeometry(
 ): Promise<RouteGeometry> {
   const routeKey = buildRouteKey(stops);
   const cached = getCachedRouteGeometry(routeKey);
-  if (cached) return cached;
+  if (cached && cached.stopDistancesKm.length === stops.length) {
+    return cached;
+  }
 
   if (stops.length < 2) {
     return buildFallbackRouteGeometry(routeKey, stops);
@@ -186,22 +235,48 @@ export async function resolveRouteGeometry(
     }
 
     const data = (await response.json()) as OsrmRouteApiResponse;
-    const coordinates = data.routes?.[0]?.geometry?.coordinates;
-    if (data.code !== "Ok" || !Array.isArray(coordinates) || coordinates.length < 2) {
+    const rawCoords = data.routes?.[0]?.geometry?.coordinates;
+    if (
+      data.code !== "Ok" ||
+      !Array.isArray(rawCoords) ||
+      rawCoords.length < 2 ||
+      !rawCoords.every(isValidCoordinateTuple)
+    ) {
       return buildFallbackRouteGeometry(routeKey, stops);
     }
 
+    const coordinates: LngLatTuple[] = rawCoords.map((pt) => [pt[0], pt[1]]);
     const indexed = indexPolyline(coordinates);
     const waypoints: LngLatTuple[] =
       Array.isArray(data.waypoints) &&
       data.waypoints.length === stops.length &&
-      data.waypoints.every((wp) => Array.isArray(wp.location) && wp.location.length === 2)
-        ? data.waypoints.map((wp) => wp.location as LngLatTuple)
+      data.waypoints.every((wp) => isValidCoordinateTuple(wp.location))
+        ? data.waypoints.map((wp) => {
+            const loc = wp.location as LngLatTuple;
+            return [loc[0], loc[1]];
+          })
         : stops.map((stop) => [stop.lng, stop.lat]);
+
+    const legs = data.routes?.[0]?.legs;
+    let expectedDistancesKm: number[] | undefined;
+    if (
+      Array.isArray(legs) &&
+      legs.length === stops.length - 1 &&
+      legs.every((leg) => typeof leg.distance === "number" && Number.isFinite(leg.distance) && leg.distance >= 0)
+    ) {
+      const cumMeters = [0];
+      for (const leg of legs) {
+        cumMeters.push(cumMeters[cumMeters.length - 1] + (leg.distance as number));
+      }
+      const totalMeters = cumMeters[cumMeters.length - 1];
+      const scale = totalMeters > 0 ? indexed.totalDistanceKm / totalMeters : 0;
+      expectedDistancesKm = cumMeters.map((m) => m * scale);
+    }
 
     const { stopVertexIndices, stopDistancesKm } = alignStopsToPolylineVertices(
       indexed,
       waypoints,
+      expectedDistancesKm,
     );
 
     const resolved: RouteGeometry = {

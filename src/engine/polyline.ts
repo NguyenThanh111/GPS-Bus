@@ -84,13 +84,22 @@ export function indexPolyline(coordinates: readonly LngLatTuple[]): IndexedPolyl
   const lngs = new Float64Array(vertexCount);
   const cumKm = new Float64Array(vertexCount);
 
-  lngs[0] = coordinates[0][0];
-  lats[0] = coordinates[0][1];
+  const lng0 = coordinates[0][0];
+  const lat0 = coordinates[0][1];
+  if (!Number.isFinite(lng0) || !Number.isFinite(lat0)) {
+    throw new Error("Polyline contains non-finite coordinates");
+  }
+
+  lngs[0] = lng0;
+  lats[0] = lat0;
   cumKm[0] = 0;
 
   for (let i = 1; i < vertexCount; i += 1) {
     const lng = coordinates[i][0];
     const lat = coordinates[i][1];
+    if (!Number.isFinite(lng) || !Number.isFinite(lat)) {
+      throw new Error("Polyline contains non-finite coordinates");
+    }
     lngs[i] = lng;
     lats[i] = lat;
     cumKm[i] = cumKm[i - 1] + haversineKm(lats[i - 1], lngs[i - 1], lat, lng);
@@ -121,34 +130,6 @@ function findSegmentIndex(cumKm: Float64Array, vertexCount: number, km: number):
   return lo;
 }
 
-function interpolateLat(indexed: IndexedPolyline, km: number): number {
-  const { vertexCount, lats, cumKm, totalDistanceKm } = indexed;
-  if (vertexCount === 1 || km <= 0) return lats[0];
-  if (km >= totalDistanceKm) return lats[vertexCount - 1];
-
-  const idx = findSegmentIndex(cumKm, vertexCount, km);
-  const startKm = cumKm[idx];
-  const segKm = cumKm[idx + 1] - startKm;
-  if (segKm <= 0) return lats[idx];
-
-  const t = (km - startKm) / segKm;
-  return lats[idx] + (lats[idx + 1] - lats[idx]) * t;
-}
-
-function interpolateLng(indexed: IndexedPolyline, km: number): number {
-  const { vertexCount, lngs, cumKm, totalDistanceKm } = indexed;
-  if (vertexCount === 1 || km <= 0) return lngs[0];
-  if (km >= totalDistanceKm) return lngs[vertexCount - 1];
-
-  const idx = findSegmentIndex(cumKm, vertexCount, km);
-  const startKm = cumKm[idx];
-  const segKm = cumKm[idx + 1] - startKm;
-  if (segKm <= 0) return lngs[idx];
-
-  const t = (km - startKm) / segKm;
-  return lngs[idx] + (lngs[idx + 1] - lngs[idx]) * t;
-}
-
 // ponytail: pass a reusable `out` object in 20Hz simulation ticks for 0 GC allocations
 export function samplePolylineAtKm(
   indexed: IndexedPolyline,
@@ -156,31 +137,68 @@ export function samplePolylineAtKm(
   out?: PolylineSample,
   lookDistKm = DEFAULT_BEARING_LOOK_KM,
 ): PolylineSample {
-  const { totalDistanceKm } = indexed;
+  const { vertexCount, lats, lngs, cumKm, totalDistanceKm } = indexed;
   const clampedKm =
     Number.isNaN(km) || km <= 0 ? 0 : km >= totalDistanceKm ? totalDistanceKm : km;
+  const safeLookKm =
+    Number.isFinite(lookDistKm) && lookDistKm > 0 ? lookDistKm : DEFAULT_BEARING_LOOK_KM;
 
-  const lat = interpolateLat(indexed, clampedKm);
-  const lng = interpolateLng(indexed, clampedKm);
+  let lat: number;
+  let lng: number;
+  if (vertexCount === 1 || clampedKm <= 0) {
+    lat = lats[0];
+    lng = lngs[0];
+  } else if (clampedKm >= totalDistanceKm) {
+    lat = lats[vertexCount - 1];
+    lng = lngs[vertexCount - 1];
+  } else {
+    const idx = findSegmentIndex(cumKm, vertexCount, clampedKm);
+    const startKm = cumKm[idx];
+    const segKm = cumKm[idx + 1] - startKm;
+    const t = segKm > 0 ? (clampedKm - startKm) / segKm : 0;
+    lat = lats[idx] + (lats[idx + 1] - lats[idx]) * t;
+    lng = lngs[idx] + (lngs[idx + 1] - lngs[idx]) * t;
+  }
 
   let headingDeg = 0;
   if (totalDistanceKm > 0) {
     const remainingKm = totalDistanceKm - clampedKm;
-    if (remainingKm >= lookDistKm) {
-      const aheadKm = clampedKm + lookDistKm;
-      const aheadLat = interpolateLat(indexed, aheadKm);
-      const aheadLng = interpolateLng(indexed, aheadKm);
-      headingDeg = normalizeHeadingDeg(initialBearingDeg(lat, lng, aheadLat, aheadLng));
+    let refKm: number;
+    let lookingAhead: boolean;
+
+    if (remainingKm >= safeLookKm) {
+      refKm = clampedKm + safeLookKm;
+      lookingAhead = true;
     } else if (clampedKm > 0) {
-      const behindKm = Math.max(0, clampedKm - lookDistKm);
-      const behindLat = interpolateLat(indexed, behindKm);
-      const behindLng = interpolateLng(indexed, behindKm);
-      headingDeg = normalizeHeadingDeg(initialBearingDeg(behindLat, behindLng, lat, lng));
+      refKm = Math.max(0, clampedKm - safeLookKm);
+      lookingAhead = false;
     } else {
-      const endLat = interpolateLat(indexed, totalDistanceKm);
-      const endLng = interpolateLng(indexed, totalDistanceKm);
-      headingDeg = normalizeHeadingDeg(initialBearingDeg(lat, lng, endLat, endLng));
+      refKm = totalDistanceKm;
+      lookingAhead = true;
     }
+
+    let refLat: number;
+    let refLng: number;
+    if (refKm <= 0) {
+      refLat = lats[0];
+      refLng = lngs[0];
+    } else if (refKm >= totalDistanceKm) {
+      refLat = lats[vertexCount - 1];
+      refLng = lngs[vertexCount - 1];
+    } else {
+      const refIdx = findSegmentIndex(cumKm, vertexCount, refKm);
+      const refStartKm = cumKm[refIdx];
+      const refSegKm = cumKm[refIdx + 1] - refStartKm;
+      const refT = refSegKm > 0 ? (refKm - refStartKm) / refSegKm : 0;
+      refLat = lats[refIdx] + (lats[refIdx + 1] - lats[refIdx]) * refT;
+      refLng = lngs[refIdx] + (lngs[refIdx + 1] - lngs[refIdx]) * refT;
+    }
+
+    headingDeg = normalizeHeadingDeg(
+      lookingAhead
+        ? initialBearingDeg(lat, lng, refLat, refLng)
+        : initialBearingDeg(refLat, refLng, lat, lng),
+    );
   }
 
   if (out) {
@@ -194,9 +212,12 @@ export function samplePolylineAtKm(
   return { lat, lng, headingDeg, clampedKm };
 }
 
+const MULTI_PASS_TOLERANCE_KM = 0.005; // 5m tolerance when disambiguating repeated vertices via leg distance
+
 export function alignStopsToPolylineVertices(
   indexed: IndexedPolyline,
   waypoints: readonly LngLatTuple[],
+  expectedDistancesKm?: readonly number[],
 ): AlignedStopVertices {
   const stopCount = waypoints.length;
   if (stopCount === 0) {
@@ -217,6 +238,9 @@ export function alignStopsToPolylineVertices(
   let searchStart = 0;
   for (let s = 1; s < stopCount - 1; s += 1) {
     const [wpLng, wpLat] = waypoints[s];
+    const expectedKm = expectedDistancesKm?.[s];
+    const hasExpected = typeof expectedKm === "number" && Number.isFinite(expectedKm);
+
     let bestIdx = searchStart;
     let bestDistKm = Infinity;
 
@@ -225,7 +249,22 @@ export function alignStopsToPolylineVertices(
       if (distKm < bestDistKm) {
         bestDistKm = distKm;
         bestIdx = v;
-        if (distKm === 0) break;
+        if (!hasExpected && distKm === 0) break;
+      }
+    }
+
+    if (hasExpected) {
+      const maxAllowedDistKm = bestDistKm + MULTI_PASS_TOLERANCE_KM;
+      let bestDeltaKm = Math.abs(indexed.cumKm[bestIdx] - expectedKm);
+      for (let v = searchStart; v <= lastVertex; v += 1) {
+        const distKm = haversineKm(indexed.lats[v], indexed.lngs[v], wpLat, wpLng);
+        if (distKm <= maxAllowedDistKm) {
+          const deltaKm = Math.abs(indexed.cumKm[v] - expectedKm);
+          if (deltaKm < bestDeltaKm) {
+            bestDeltaKm = deltaKm;
+            bestIdx = v;
+          }
+        }
       }
     }
 
