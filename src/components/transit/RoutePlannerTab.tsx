@@ -17,6 +17,7 @@ import {
   collectPlannerStops,
   formatDistanceVi,
   formatEtaVi,
+  normalizePlannerStopId,
   planDirectRoutes,
   type RoutePlannerRouteInput,
 } from "@/lib/routePlanner";
@@ -50,6 +51,14 @@ export function RoutePlannerTab({
   dark = false,
 }: RoutePlannerTabProps) {
   const selectableStops = useMemo(() => collectPlannerStops(routes), [routes]);
+  const normalizedOrigin = useMemo(
+    () => normalizePlannerStopId(originLocationId),
+    [originLocationId],
+  );
+  const normalizedDestination = useMemo(
+    () => normalizePlannerStopId(destinationLocationId),
+    [destinationLocationId],
+  );
 
   const rushHourPeriod = useMemo(
     () => getRushHourPeriod(simulatedEpochMs),
@@ -60,13 +69,13 @@ export function RoutePlannerTab({
   const planResult = useMemo(
     () =>
       planDirectRoutes({
-        originLocationId,
-        destinationLocationId,
+        originLocationId: normalizedOrigin,
+        destinationLocationId: normalizedDestination,
         routes,
         routeGeometries,
         simulatedEpochMs,
       }),
-    [originLocationId, destinationLocationId, routes, routeGeometries, simulatedEpochMs],
+    [normalizedOrigin, normalizedDestination, routes, routeGeometries, simulatedEpochMs],
   );
 
   const tripsBookingUrl = useMemo(
@@ -76,9 +85,10 @@ export function RoutePlannerTab({
 
   const selectClassName = `min-h-[44px] w-full rounded-xl border px-3 py-2 text-sm transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fpt-orange ${
     dark
-      ? "border-glass-border bg-slate-900/75 text-slate-50"
-      : "border-whisper-border bg-surface text-fpt-navy"
+      ? "border-glass-border bg-fpt-navy text-slate-50 [color-scheme:dark]"
+      : "border-whisper-border bg-surface text-fpt-navy [color-scheme:light]"
   }`;
+  const optionClassName = dark ? "bg-fpt-navy text-slate-50" : "bg-surface text-fpt-navy";
 
   return (
     <div className="flex h-full flex-col">
@@ -94,13 +104,24 @@ export function RoutePlannerTab({
           </label>
           <select
             id="gps-bus-planner-origin"
-            value={originLocationId}
+            value={normalizedOrigin}
             onChange={(event) => onOriginChange(event.target.value)}
             className={selectClassName}
           >
-            <option value="">Chọn trạm xuất phát</option>
+            <option value="" className={optionClassName}>
+              Chọn trạm xuất phát
+            </option>
             {selectableStops.map((stop) => (
-              <option key={stop.locationId} value={stop.locationId}>
+              <option
+                key={stop.locationId}
+                value={stop.locationId}
+                disabled={
+                  normalizedDestination !== "" &&
+                  stop.locationId === normalizedDestination &&
+                  stop.locationId !== normalizedOrigin
+                }
+                className={optionClassName}
+              >
                 {stop.name}
               </option>
             ))}
@@ -113,7 +134,7 @@ export function RoutePlannerTab({
             size="sm"
             dark={dark}
             onClick={onSwapStops}
-            disabled={!originLocationId && !destinationLocationId}
+            disabled={!normalizedOrigin && !normalizedDestination}
           >
             <ArrowUpDown className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
             Đảo chiều
@@ -131,13 +152,24 @@ export function RoutePlannerTab({
           </label>
           <select
             id="gps-bus-planner-destination"
-            value={destinationLocationId}
+            value={normalizedDestination}
             onChange={(event) => onDestinationChange(event.target.value)}
             className={selectClassName}
           >
-            <option value="">Chọn trạm cần đến</option>
+            <option value="" className={optionClassName}>
+              Chọn trạm cần đến
+            </option>
             {selectableStops.map((stop) => (
-              <option key={stop.locationId} value={stop.locationId}>
+              <option
+                key={stop.locationId}
+                value={stop.locationId}
+                disabled={
+                  normalizedOrigin !== "" &&
+                  stop.locationId === normalizedOrigin &&
+                  stop.locationId !== normalizedDestination
+                }
+                className={optionClassName}
+              >
                 {stop.name}
               </option>
             ))}

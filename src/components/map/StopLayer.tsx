@@ -80,7 +80,7 @@ export function StopLayer({ stops, onSelectStop }: StopLayerProps) {
   }, [stops]);
 
   useEffect(() => {
-    if (!map || !styleReady || styleVersion === 0 || !map.isStyleLoaded()) return;
+    if (!map || !styleReady || styleVersion === 0) return;
 
     const existingSource = map.getSource(STOPS_SOURCE_ID) as
       | maplibregl.GeoJSONSource
@@ -249,8 +249,32 @@ export function StopLayer({ stops, onSelectStop }: StopLayerProps) {
     }
   }, [map, styleVersion, styleReady, theme, featureCollection]);
 
+  // Clean up stop layers & source if component unmounts while map stays alive
   useEffect(() => {
-    if (!map || !styleReady || styleVersion === 0 || !map.isStyleLoaded()) return;
+    if (!map) return;
+    return () => {
+      try {
+        if (!map.getStyle()) return;
+        for (const id of [
+          STOPS_LABEL_LAYER_ID,
+          STOPS_ORDER_LAYER_ID,
+          STOPS_CIRCLE_LAYER_ID,
+          STOPS_METRO_RING_LAYER_ID,
+          STOPS_CAMPUS_HALO_LAYER_ID,
+        ]) {
+          if (map.getLayer(id)) map.removeLayer(id);
+        }
+        if (map.getSource(STOPS_SOURCE_ID)) {
+          map.removeSource(STOPS_SOURCE_ID);
+        }
+      } catch {
+        // Map may already be destroyed during parent unmount
+      }
+    };
+  }, [map]);
+
+  useEffect(() => {
+    if (!map || !styleReady || styleVersion === 0) return;
 
     const handleStopClick = (event: maplibregl.MapLayerMouseEvent) => {
       const feature = event.features?.[0];
@@ -270,19 +294,15 @@ export function StopLayer({ stops, onSelectStop }: StopLayerProps) {
       map.getCanvas().style.cursor = "";
     };
 
-    const interactiveIds = [STOPS_CIRCLE_LAYER_ID, STOPS_ORDER_LAYER_ID];
-    for (const id of interactiveIds) {
-      map.on("click", id, handleStopClick);
-      map.on("mouseenter", id, handleMouseEnter);
-      map.on("mouseleave", id, handleMouseLeave);
-    }
+    // Listen on the circle layer only (it encloses the centered stopOrder glyph, preventing double-fire)
+    map.on("click", STOPS_CIRCLE_LAYER_ID, handleStopClick);
+    map.on("mouseenter", STOPS_CIRCLE_LAYER_ID, handleMouseEnter);
+    map.on("mouseleave", STOPS_CIRCLE_LAYER_ID, handleMouseLeave);
 
     return () => {
-      for (const id of interactiveIds) {
-        map.off("click", id, handleStopClick);
-        map.off("mouseenter", id, handleMouseEnter);
-        map.off("mouseleave", id, handleMouseLeave);
-      }
+      map.off("click", STOPS_CIRCLE_LAYER_ID, handleStopClick);
+      map.off("mouseenter", STOPS_CIRCLE_LAYER_ID, handleMouseEnter);
+      map.off("mouseleave", STOPS_CIRCLE_LAYER_ID, handleMouseLeave);
     };
   }, [map, styleVersion, styleReady]);
 

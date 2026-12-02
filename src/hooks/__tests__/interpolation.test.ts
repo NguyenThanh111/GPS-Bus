@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   interpolateHeadingDeg,
+  MIN_INTERPOLATION_MS,
   normalizeAngle360,
   sampleInterpolatedVehicles,
   shortestAngleDeltaDeg,
@@ -201,6 +202,38 @@ describe("useInterpolatedVehicles pure helpers", () => {
       expect(mid.hasActiveAnimation).toBe(true);
       expect(mid.vehicles[0].fuelLevelPct).toBe(89.2);
       expect(mid.vehicles[0].lat).toBeCloseTo(10.8425, 6);
+    });
+
+    it("keeps crisp 20Hz interpolation duration when resuming after a long DWELLING/PAUSED hold", () => {
+      const tracks = new Map<string, VehicleInterpolationTrack>();
+      const dwelling = makeVehicle({
+        lat: 10.8669,
+        lng: 106.8027,
+        headingDeg: 270,
+        progressKm: 4.0,
+        status: "DWELLING",
+        remainingDwellSec: 5,
+      });
+
+      syncVehicleInterpolationTracks(tracks, [dwelling], 1000, false);
+      // Simulate 5 seconds of identical-pose 20Hz ticks (last tick at 6000ms)
+      syncVehicleInterpolationTracks(tracks, [{ ...dwelling, remainingDwellSec: 2.5 }], 3500, false);
+      syncVehicleInterpolationTracks(tracks, [{ ...dwelling, remainingDwellSec: 0.05 }], 6000, false);
+
+      // Vehicle resumes moving 50ms later
+      const resumed = makeVehicle({
+        lat: 10.8668,
+        lng: 106.8021,
+        headingDeg: 268,
+        progressKm: 4.05,
+        status: "RUNNING",
+        remainingDwellSec: 0,
+      });
+      syncVehicleInterpolationTracks(tracks, [resumed], 6050, false);
+
+      const track = tracks.get("trip-1");
+      expect(track).toBeDefined();
+      expect(track?.durationMs).toBe(MIN_INTERPOLATION_MS);
     });
 
     it("prunes tracks for vehicles removed from the fleet snapshot", () => {

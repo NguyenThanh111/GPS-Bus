@@ -148,10 +148,12 @@ export function MapCanvas({
     };
 
     const handleCanvasClick = (event: maplibregl.MapMouseEvent) => {
+      if (!map.getStyle()) return;
       const interactiveLayers = [
         "gps-bus-stops-circle",
         "gps-bus-stops-order",
         "gps-bus-routes-active-core",
+        "gps-bus-routes-active-casing",
         "gps-bus-routes-secondary",
       ].filter((layerId) => Boolean(map.getLayer(layerId)));
 
@@ -178,7 +180,10 @@ export function MapCanvas({
       map.off("click", handleCanvasClick);
       map.remove();
       mapRef.current = null;
+      pendingCameraRef.current = null;
       setMapInstance(null);
+      setStyleReady(false);
+      setStyleVersion(0);
     };
     // ponytail: center/zoom/controls are initial mount options; camera updates flow imperatively via map methods
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -197,7 +202,8 @@ export function MapCanvas({
       bearing: map.getBearing(),
       pitch: map.getPitch(),
     };
-    map.setStyle(MAP_STYLES[theme]);
+    // diff: false guarantees a clean reload and deterministic style.load even across rapid toggles
+    map.setStyle(MAP_STYLES[theme], { diff: false });
   }, [theme]);
 
   const contextValue = useMemo<MapContextValue>(

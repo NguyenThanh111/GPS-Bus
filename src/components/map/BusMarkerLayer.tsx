@@ -16,11 +16,19 @@ import { useMapContext } from "@/components/map/MapCanvas";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import {
+  normalizeAngle360,
   useInterpolatedVehicles,
   type InterpolatedVehicle,
 } from "@/hooks/useInterpolatedVehicles";
-import { formatEtaVi } from "@/lib/routePlanner";
+import {
+  formatEtaVi,
+  isVehicleCongested,
+  isVehicleLowFuel,
+  isVehicleOutOfFuel,
+} from "@/lib/routePlanner";
 import type { VehicleSimState } from "@/types/telemetry";
+
+export { isVehicleCongested, isVehicleLowFuel, isVehicleOutOfFuel };
 
 export interface BusMarkerLayerProps {
   vehicles: readonly VehicleSimState[];
@@ -41,22 +49,6 @@ interface MarkerHandle {
   svgRingCircle: SVGCircleElement;
   codePillEl: HTMLSpanElement;
   outOfFuelBadgeEl: HTMLSpanElement;
-}
-
-export function isVehicleCongested(vehicle: VehicleSimState): boolean {
-  return (
-    vehicle.manualTrafficJam ||
-    Boolean(vehicle.inRushHourHotspotId) ||
-    (vehicle.status === "RUNNING" && vehicle.speedKmh < 12)
-  );
-}
-
-export function isVehicleLowFuel(vehicle: VehicleSimState): boolean {
-  return vehicle.fuelLevelPct > 0 && (vehicle.lowFuelWarning || vehicle.fuelLevelPct < 15);
-}
-
-export function isVehicleOutOfFuel(vehicle: VehicleSimState): boolean {
-  return vehicle.fuelLevelPct <= 0;
 }
 
 function getMarkerPalette(
@@ -135,24 +127,31 @@ function createBusMarkerDom(tripId: string, onClick: (id: string) => void): Omit
   const rootEl = document.createElement("button");
   rootEl.type = "button";
   rootEl.className =
-    "group relative flex min-h-[44px] min-w-[44px] cursor-pointer flex-col items-center justify-center border-0 bg-transparent p-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fpt-orange";
+    "group relative flex h-11 w-11 cursor-pointer items-center justify-center border-0 bg-transparent p-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fpt-orange";
   rootEl.addEventListener("click", (event) => {
     event.stopPropagation();
     onClick(tripId);
   });
 
-  // Horizontal vehicleCode pill (strictly 0deg regardless of bus heading)
-  const codePillEl = document.createElement("span");
-  codePillEl.className =
-    "pointer-events-none mb-0.5 block max-w-28 truncate rounded-full border px-2 py-0.5 font-mono text-[11px] font-semibold leading-none tabular-nums shadow-sm";
-  rootEl.appendChild(codePillEl);
+  // Floating horizontal 0deg badge stack positioned above the bus so the bus SVG stays centered on the road polyline
+  const badgeStackEl = document.createElement("span");
+  badgeStackEl.className =
+    "pointer-events-none absolute bottom-full mb-0.5 flex flex-col items-center gap-0.5";
 
   // Horizontal out-of-fuel label shown strictly when fuel === 0%
   const outOfFuelBadgeEl = document.createElement("span");
   outOfFuelBadgeEl.className =
-    "pointer-events-none mb-0.5 hidden rounded-full bg-[#dc2626] px-1.5 py-0.5 text-[10px] font-semibold leading-none text-white shadow-sm";
+    "hidden whitespace-nowrap rounded-full bg-[#dc2626] px-1.5 py-0.5 text-[10px] font-semibold leading-none text-white shadow-sm";
   outOfFuelBadgeEl.textContent = "Hết xăng (0%)";
-  rootEl.appendChild(outOfFuelBadgeEl);
+  badgeStackEl.appendChild(outOfFuelBadgeEl);
+
+  // Horizontal vehicleCode pill (strictly 0deg regardless of bus heading)
+  const codePillEl = document.createElement("span");
+  codePillEl.className =
+    "block max-w-28 truncate rounded-full border px-2 py-0.5 font-mono text-[11px] font-semibold leading-none tabular-nums shadow-sm";
+  badgeStackEl.appendChild(codePillEl);
+
+  rootEl.appendChild(badgeStackEl);
 
   // Inner rotator ONLY rotates the directional bus SVG
   const rotatorEl = document.createElement("div");
@@ -219,16 +218,18 @@ function createBusMarkerDom(tripId: string, onClick: (id: string) => void): Omit
 function getVehicleStatusLabelVi(vehicle: VehicleSimState): {
   label: string;
   variant: "live" | "warning" | "critical" | "neutral";
+  showSeparateCongestionBadge: boolean;
 } {
+  const congested = isVehicleCongested(vehicle);
   if (isVehicleOutOfFuel(vehicle)) {
-    return { label: "Hết xăng (0%)", variant: "critical" };
-  }
-  if (isVehicleCongested(vehicle)) {
-    return { label: "Đang kẹt xe", variant: "critical" };
+    return { label: "Hết xăng (0%)", variant: "critical", showSeparateCongestionBadge: false };
   }
   switch (vehicle.status) {
     case "RUNNING":
-      return { label: "Đang chạy", variant: "live" };
+      if (congested) {
+        return { label: "Đang kẹt xe", variant: "critical", showSeparateCongestionBadge: false };
+      }
+      return { label: "Đang chạy", variant: "live", showSeparateCongestionBadge: false };
     case "DWELLING":
       return {
         label:
@@ -236,13 +237,18 @@ function getVehicleStatusLabelVi(vehicle: VehicleSimState): {
             ? `Dừng trạm (${Math.ceil(vehicle.remainingDwellSec)}s)`
             : "Đang dừng trạm",
         variant: "warning",
+        showSeparateCongestionBadge: congested,
       };
     case "PAUSED":
-      return { label: "Tạm dừng", variant: "warning" };
+      return {
+        label: "Tạm dừng",
+        variant: "warning",
+        showSeparateCongestionBadge: congested,
+      };
     case "COMPLETED":
-      return { label: "Hoàn thành", variant: "neutral" };
+      return { label: "Hoàn thành", variant: "neutral", showSeparateCongestionBadge: false };
     default:
-      return { label: "Chờ xuất bến", variant: "neutral" };
+      return { label: "Chờ xuất bến", variant: "neutral", showSeparateCongestionBadge: false };
   }
 }
 
@@ -273,17 +279,19 @@ export function BusMarkerLayer({
   followedTripIdRef.current = followedTripId;
   const isDarkRef = useRef(isDark);
   isDarkRef.current = isDark;
+  const isControlledSelectionRef = useRef(selectedTripId !== undefined);
+  isControlledSelectionRef.current = selectedTripId !== undefined;
   const onSelectVehicleRef = useRef(onSelectVehicle);
   onSelectVehicleRef.current = onSelectVehicle;
   const onCancelFollowRef = useRef(onCancelFollow);
   onCancelFollowRef.current = onCancelFollow;
 
   const handleMarkerClick = useCallback((tripId: string) => {
-    if (selectedTripId === undefined) {
+    if (!isControlledSelectionRef.current) {
       setInternalSelectedTripId(tripId);
     }
     onSelectVehicleRef.current?.(tripId);
-  }, [selectedTripId]);
+  }, []);
 
   const applyMarkerAppearance = useCallback(
     (handle: MarkerHandle, vehicle: VehicleSimState) => {
@@ -523,11 +531,18 @@ export function BusMarkerLayer({
         <Badge variant={statusMeta.variant} dark={isDark}>
           {outOfFuel ? (
             <Fuel className="h-3 w-3" strokeWidth={1.75} aria-hidden="true" />
-          ) : isVehicleCongested(selectedVehicle) ? (
+          ) : statusMeta.variant === "critical" ? (
             <AlertTriangle className="h-3 w-3" strokeWidth={1.75} aria-hidden="true" />
           ) : null}
           {statusMeta.label}
         </Badge>
+
+        {statusMeta.showSeparateCongestionBadge ? (
+          <Badge variant="critical" dark={isDark}>
+            <AlertTriangle className="h-3 w-3" strokeWidth={1.75} aria-hidden="true" />
+            Đang kẹt xe
+          </Badge>
+        ) : null}
 
         {lowFuel ? (
           <Badge variant="critical" dark={isDark}>
@@ -584,7 +599,7 @@ export function BusMarkerLayer({
             Hướng
           </dt>
           <dd className="mt-0.5 font-mono text-xs font-semibold tabular-nums">
-            {Math.round(selectedVehicle.headingDeg)}°
+            {Math.round(normalizeAngle360(selectedVehicle.headingDeg)) % 360}°
           </dd>
         </div>
       </dl>

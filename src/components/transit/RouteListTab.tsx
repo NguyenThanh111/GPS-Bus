@@ -2,10 +2,6 @@
 
 import { AlertTriangle, Bus, ChevronRight, Fuel, MapPin, Search, X } from "lucide-react";
 import { useMemo, useState } from "react";
-import {
-  isVehicleCongested,
-  isVehicleOutOfFuel,
-} from "@/components/map/BusMarkerLayer";
 import { RouteStopTimeline } from "@/components/transit/RouteStopTimeline";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
@@ -14,6 +10,8 @@ import { buildRouteKey } from "@/data/thuduc-stops";
 import {
   filterRoutes,
   isThuDucRoute,
+  isVehicleCongested,
+  isVehicleOutOfFuel,
   type RouteRegionFilter,
 } from "@/lib/routePlanner";
 import type {

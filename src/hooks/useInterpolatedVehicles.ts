@@ -180,6 +180,8 @@ export function syncVehicleInterpolationTracks(
 
     if (poseUnchanged) {
       existing.state = next;
+      // Keep cadence timestamp fresh during DWELLING/PAUSED so resume does not balloon durationMs to 2100ms
+      existing.lastReceivedMs = nowMs;
       continue;
     }
 

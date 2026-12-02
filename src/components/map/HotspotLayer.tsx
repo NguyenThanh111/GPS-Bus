@@ -18,6 +18,24 @@ export const HOTSPOT_FILL_LAYER_ID = "gps-bus-hotspots-fill";
 export const HOTSPOT_OUTLINE_LAYER_ID = "gps-bus-hotspots-outline";
 export const HOTSPOT_LABEL_LAYER_ID = "gps-bus-hotspots-label";
 
+// Deterministic z-order anchors: hotspots always stay beneath routes and stops
+const ABOVE_HOTSPOT_LAYER_IDS = [
+  "gps-bus-routes-secondary",
+  "gps-bus-routes-active-casing",
+  "gps-bus-routes-active-core",
+  "gps-bus-routes-active-arrows",
+  "gps-bus-stops-campus-halo",
+  "gps-bus-stops-metro-ring",
+  "gps-bus-stops-circle",
+] as const;
+
+function findHotspotBeforeId(map: maplibregl.Map): string | undefined {
+  for (const id of ABOVE_HOTSPOT_LAYER_IDS) {
+    if (map.getLayer(id)) return id;
+  }
+  return undefined;
+}
+
 export interface HotspotLayerProps {
   isRushHour: boolean;
   hotspots?: readonly TrafficHotspot[];
@@ -35,7 +53,7 @@ export function HotspotLayer({
   );
 
   useEffect(() => {
-    if (!map || !styleReady || styleVersion === 0 || !map.isStyleLoaded()) return;
+    if (!map || !styleReady || styleVersion === 0) return;
 
     const visibility = isRushHour ? "visible" : "none";
     const baseFillOpacity = theme === "dark" ? 0.2 : 0.14;
@@ -55,69 +73,102 @@ export function HotspotLayer({
       });
     }
 
+    const beforeId = findHotspotBeforeId(map);
+
     if (!map.getLayer(HOTSPOT_FILL_LAYER_ID)) {
-      map.addLayer({
-        id: HOTSPOT_FILL_LAYER_ID,
-        type: "fill",
-        source: HOTSPOT_SOURCE_ID,
-        layout: {
-          visibility,
+      map.addLayer(
+        {
+          id: HOTSPOT_FILL_LAYER_ID,
+          type: "fill",
+          source: HOTSPOT_SOURCE_ID,
+          layout: {
+            visibility,
+          },
+          paint: {
+            "fill-color": "#dc2626",
+            "fill-opacity": baseFillOpacity,
+            "fill-opacity-transition": { duration: 280, delay: 0 },
+          },
         },
-        paint: {
-          "fill-color": "#dc2626",
-          "fill-opacity": baseFillOpacity,
-          "fill-opacity-transition": { duration: 280, delay: 0 },
-        },
-      });
+        beforeId,
+      );
     } else {
       map.setLayoutProperty(HOTSPOT_FILL_LAYER_ID, "visibility", visibility);
       map.setPaintProperty(HOTSPOT_FILL_LAYER_ID, "fill-opacity", baseFillOpacity);
     }
 
     if (!map.getLayer(HOTSPOT_OUTLINE_LAYER_ID)) {
-      map.addLayer({
-        id: HOTSPOT_OUTLINE_LAYER_ID,
-        type: "line",
-        source: HOTSPOT_SOURCE_ID,
-        layout: {
-          visibility,
+      map.addLayer(
+        {
+          id: HOTSPOT_OUTLINE_LAYER_ID,
+          type: "line",
+          source: HOTSPOT_SOURCE_ID,
+          layout: {
+            visibility,
+          },
+          paint: {
+            "line-color": "#dc2626",
+            "line-width": 2,
+            "line-opacity": 0.72,
+            "line-dasharray": [3, 2],
+          },
         },
-        paint: {
-          "line-color": "#dc2626",
-          "line-width": 2,
-          "line-opacity": 0.72,
-          "line-dasharray": [3, 2],
-        },
-      });
+        beforeId,
+      );
     } else {
       map.setLayoutProperty(HOTSPOT_OUTLINE_LAYER_ID, "visibility", visibility);
     }
 
     if (!map.getLayer(HOTSPOT_LABEL_LAYER_ID)) {
-      map.addLayer({
-        id: HOTSPOT_LABEL_LAYER_ID,
-        type: "symbol",
-        source: HOTSPOT_SOURCE_ID,
-        layout: {
-          visibility,
-          "text-field": ["get", "name"],
-          "text-font": ["Noto Sans Bold"],
-          "text-size": 11,
-          "text-max-width": 12,
-          "text-allow-overlap": false,
+      map.addLayer(
+        {
+          id: HOTSPOT_LABEL_LAYER_ID,
+          type: "symbol",
+          source: HOTSPOT_SOURCE_ID,
+          layout: {
+            visibility,
+            "text-field": ["get", "name"],
+            "text-font": ["Noto Sans Bold"],
+            "text-size": 11,
+            "text-max-width": 12,
+            "text-allow-overlap": false,
+          },
+          paint: {
+            "text-color": labelColor,
+            "text-halo-color": haloColor,
+            "text-halo-width": 1.6,
+          },
         },
-        paint: {
-          "text-color": labelColor,
-          "text-halo-color": haloColor,
-          "text-halo-width": 1.6,
-        },
-      });
+        beforeId,
+      );
     } else {
       map.setLayoutProperty(HOTSPOT_LABEL_LAYER_ID, "visibility", visibility);
       map.setPaintProperty(HOTSPOT_LABEL_LAYER_ID, "text-color", labelColor);
       map.setPaintProperty(HOTSPOT_LABEL_LAYER_ID, "text-halo-color", haloColor);
     }
   }, [map, styleVersion, styleReady, theme, isRushHour, featureCollection]);
+
+  // Clean up hotspot layers & source if component unmounts while map stays alive
+  useEffect(() => {
+    if (!map) return;
+    return () => {
+      try {
+        if (!map.getStyle()) return;
+        for (const id of [
+          HOTSPOT_LABEL_LAYER_ID,
+          HOTSPOT_OUTLINE_LAYER_ID,
+          HOTSPOT_FILL_LAYER_ID,
+        ]) {
+          if (map.getLayer(id)) map.removeLayer(id);
+        }
+        if (map.getSource(HOTSPOT_SOURCE_ID)) {
+          map.removeSource(HOTSPOT_SOURCE_ID);
+        }
+      } catch {
+        // Map may already be destroyed during parent unmount
+      }
+    };
+  }, [map]);
 
   // Subtle restrained 2s fill-opacity pulse while rush hour is active (respects prefers-reduced-motion)
   useEffect(() => {
