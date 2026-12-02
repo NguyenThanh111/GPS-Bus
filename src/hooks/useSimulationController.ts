@@ -591,12 +591,8 @@ export function useSimulationController(): SimulationControllerResult {
 
   const startThuDucCluster = useCallback(() => {
     const ids = getThuDucTripIds(snapshotRef.current.routes);
-    for (let i = 0; i < ids.length; i += 1) {
-      postToWorker(
-        { type: "START_VEHICLE", payload: { tripId: ids[i] } },
-        i === ids.length - 1,
-      );
-    }
+    if (ids.length === 0) return;
+    postToWorker({ type: "START_VEHICLES", payload: { tripIds: ids } }, true);
   }, [postToWorker]);
 
   const startVehicle = useCallback(

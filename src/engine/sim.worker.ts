@@ -94,6 +94,12 @@ export function createSimWorkerRuntime(
         engine.startVehicle(message.payload.tripId, nowMs);
         emitStateUpdate(nowMs);
         break;
+      case "START_VEHICLES":
+        for (const tripId of message.payload.tripIds) {
+          engine.startVehicle(tripId, nowMs);
+        }
+        emitStateUpdate(nowMs);
+        break;
       case "PAUSE_VEHICLE":
         engine.pauseVehicle(message.payload.tripId, nowMs);
         emitStateUpdate(nowMs);
@@ -178,11 +184,13 @@ interface DedicatedWorkerGlobalLike {
   ) => void;
 }
 
-if (
+// ponytail: check self.document rather than window-type checks, which Next.js client DefinePlugin statically folds to false and dead-code-eliminates the worker bundle
+const isDedicatedWorkerScope =
   typeof self !== "undefined" &&
-  typeof window === "undefined" &&
-  typeof (self as unknown as Partial<DedicatedWorkerGlobalLike>).postMessage === "function"
-) {
+  typeof (self as unknown as { document?: unknown }).document === "undefined" &&
+  typeof (self as unknown as Partial<DedicatedWorkerGlobalLike>).postMessage === "function";
+
+if (isDedicatedWorkerScope) {
   const workerSelf = self as unknown as DedicatedWorkerGlobalLike;
   const runtime = createSimWorkerRuntime((message) => workerSelf.postMessage(message));
   workerSelf.addEventListener("message", (event) => {

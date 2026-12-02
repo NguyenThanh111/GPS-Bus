@@ -29,6 +29,7 @@ export interface RoutePolylineLayerProps {
   selectedTripId: string | null;
   paddingLayout?: MapPaddingLayout;
   fitSelectedTrigger?: number;
+  disableAutoFit?: boolean;
   onSelectRoute?: (tripId: string) => void;
 }
 
@@ -92,6 +93,7 @@ export function RoutePolylineLayer({
   selectedTripId,
   paddingLayout = DEFAULT_PADDING_LAYOUT,
   fitSelectedTrigger = 0,
+  disableAutoFit = false,
   onSelectRoute,
 }: RoutePolylineLayerProps) {
   const { map, styleVersion, styleReady, theme } = useMapContext();
@@ -339,7 +341,7 @@ export function RoutePolylineLayer({
   const hasSelectedGeometry = Boolean(selectedRoute && selectedRoute.coordinates.length >= 2);
 
   useEffect(() => {
-    if (!map || !selectedTripId || !selectedRoute || !hasSelectedGeometry) {
+    if (disableAutoFit || !map || !selectedTripId || !selectedRoute || !hasSelectedGeometry) {
       if (!selectedTripId) {
         lastFittedKeyRef.current = null;
       }
@@ -366,7 +368,14 @@ export function RoutePolylineLayer({
       duration: reducedMotion ? 0 : 650,
       maxZoom: 15.2,
     });
-  }, [map, selectedTripId, selectedRoute, hasSelectedGeometry, fitSelectedTrigger]);
+  }, [
+    disableAutoFit,
+    map,
+    selectedTripId,
+    selectedRoute,
+    hasSelectedGeometry,
+    fitSelectedTrigger,
+  ]);
 
   return null;
 }

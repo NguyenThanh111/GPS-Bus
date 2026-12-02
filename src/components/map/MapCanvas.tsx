@@ -22,6 +22,22 @@ export const MAP_STYLES: Readonly<Record<MapTheme, string>> = {
 export const THUDUC_MAP_CENTER: readonly [number, number] = [106.8035, 10.8555];
 export const DEFAULT_MAP_ZOOM = 12.6;
 
+let maplibreWorkerConfigured = false;
+
+function ensureMapLibreWorkerUrl(): void {
+  if (maplibreWorkerConfigured || typeof window === "undefined") return;
+  try {
+    const workerUrl = new URL(
+      "maplibre-gl/dist/maplibre-gl-worker.mjs",
+      import.meta.url,
+    ).toString();
+    maplibregl.setWorkerUrl(workerUrl);
+    maplibreWorkerConfigured = true;
+  } catch {
+    // Fallback to MapLibre default worker resolution if bundler does not rewrite asset URLs
+  }
+}
+
 export interface MapPaddingLayout {
   sidebarOpen: boolean;
   dockExpanded: boolean;
@@ -110,6 +126,8 @@ export function MapCanvas({
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
+
+    ensureMapLibreWorkerUrl();
 
     const map = new maplibregl.Map({
       container,
