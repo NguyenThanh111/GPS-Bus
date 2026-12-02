@@ -396,6 +396,8 @@ export default function HomePage() {
         <RoutePolylineLayer
           routes={mapRoutes}
           selectedTripId={selectedTripId}
+          vehicles={sim.snapshot.vehicles}
+          isRushHour={sim.snapshot.isRushHour}
           paddingLayout={paddingLayout}
           fitSelectedTrigger={fitSelectedTrigger}
           disableAutoFit={followedTripId !== null && followedTripId === selectedTripId}

@@ -21,8 +21,12 @@ export const HOTSPOT_LABEL_LAYER_ID = "gps-bus-hotspots-label";
 // Deterministic z-order anchors: hotspots always stay beneath routes and stops
 const ABOVE_HOTSPOT_LAYER_IDS = [
   "gps-bus-routes-secondary",
+  "gps-bus-routes-secondary-congested",
   "gps-bus-routes-active-casing",
   "gps-bus-routes-active-core",
+  "gps-bus-routes-active-congested-casing",
+  "gps-bus-routes-active-congested-core",
+  "gps-bus-routes-active-congested-stripe",
   "gps-bus-routes-active-arrows",
   "gps-bus-stops-campus-halo",
   "gps-bus-stops-metro-ring",
