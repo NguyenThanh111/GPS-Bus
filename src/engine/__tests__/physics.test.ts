@@ -5,7 +5,7 @@ import {
   MOCK_ACTIVE_TRIPS,
   THUDUC_STOPS_BY_ID,
 } from "@/data/thuduc-stops";
-import { calculateEtaToStop } from "@/engine/eta";
+import { calculateEtaToStop, calculateSegmentTravelSec } from "@/engine/eta";
 import {
   clampDtRealSec,
   CONGESTION_FUEL_MULTIPLIER,
@@ -827,5 +827,249 @@ describe("physics engine & ETA", () => {
     expect(resumed.status).toBe("DWELLING");
     expect(resumed.remainingDwellSec).toBeCloseTo(4.75, 2);
     expect(resumed.speedKmh).toBe(0);
+  });
+
+  it("preserves nextStopName and frozen ETA when paused mid-dwell at intermediate and terminal stops", () => {
+    const td03 = loadMockTripInput(2); // 3 stops: NTTD -> MKCNC -> FPTU
+    const engine = new SimulationEngine({
+      initialSimulatedEpochMs: utc7(2026, 12, 3, 10, 0),
+      timeScale: 10,
+      autoLoop: false,
+      enableSpeedVariation: false,
+    });
+    engine.syncActiveTrips([td03]);
+    engine.startVehicle(td03.trip.tripId);
+
+    // Reach intermediate stop 2 dwell
+    for (let i = 0; i < 400; i += 1) {
+      engine.step(0.1);
+      if (engine.getVehicleState(td03.trip.tripId)!.status === "DWELLING") break;
+    }
+    engine.setTimeScale(1);
+    engine.step(0.25); // 4.75s remaining
+
+    const beforePauseMid = engine.getVehicleState(td03.trip.tripId)!;
+    expect(beforePauseMid.status).toBe("DWELLING");
+    expect(beforePauseMid.nextStopName).toBe(td03.trip.stops[2].name);
+    expect(beforePauseMid.etaToNextStopSec).toBeGreaterThan(60);
+
+    engine.pauseVehicle(td03.trip.tripId);
+    const pausedMid = engine.getVehicleState(td03.trip.tripId)!;
+    expect(pausedMid.status).toBe("PAUSED");
+    expect(pausedMid.speedKmh).toBe(0);
+    expect(pausedMid.remainingDwellSec).toBe(0);
+    expect(pausedMid.nextStopName).toBe(td03.trip.stops[2].name);
+    expect(pausedMid.etaToNextStopSec).toBe(beforePauseMid.etaToNextStopSec);
+
+    // Resume and drive to terminal stop 3 dwell
+    engine.startVehicle(td03.trip.tripId);
+    engine.setTimeScale(10);
+    for (let i = 0; i < 600; i += 1) {
+      engine.step(0.1);
+      const st = engine.getVehicleState(td03.trip.tripId)!;
+      if (st.status === "DWELLING" && st.currentStopOrder === 3) break;
+    }
+
+    const beforePauseTerm = engine.getVehicleState(td03.trip.tripId)!;
+    expect(beforePauseTerm.status).toBe("DWELLING");
+    expect(beforePauseTerm.nextStopName).toBeNull();
+    expect(beforePauseTerm.etaToNextStopSec).toBeNull();
+
+    engine.pauseVehicle(td03.trip.tripId);
+    const pausedTerm = engine.getVehicleState(td03.trip.tripId)!;
+    expect(pausedTerm.status).toBe("PAUSED");
+    expect(pausedTerm.nextStopName).toBeNull();
+    expect(pausedTerm.etaToNextStopSec).toBeNull();
+  });
+
+  it("never soft-locks on <28m closely spaced stops, coincident stops, mismatched stopDistancesKm, or shifted SYNC_ACTIVE_TRIPS", () => {
+    const td03 = loadMockTripInput(2);
+    const indexed = indexPolyline(td03.geometry.coordinates);
+    const totalKm = indexed.totalDistanceKm;
+
+    // 1) Closely spaced (<28m at 10x) AND coincident terminal stops (stop 3 & 4 both at totalKm)
+    const denseTrip: ActiveTrip = {
+      ...td03.trip,
+      tripId: "trip-dense-coincident",
+      fuelLevelPct: 100,
+      stops: [
+        { ...td03.trip.stops[0], stopOrder: 1, distanceFromStartKm: 0 },
+        { ...td03.trip.stops[1], stopOrder: 2, distanceFromStartKm: 1.0 },
+        { ...td03.trip.stops[1], stopOrder: 3, locationId: "LOC-NEAR", name: "Trạm sát kề", distanceFromStartKm: 1.015 },
+        { ...td03.trip.stops[2], stopOrder: 4, locationId: "LOC-TERM-A", name: "Cổng trước FPTU", distanceFromStartKm: totalKm },
+        { ...td03.trip.stops[2], stopOrder: 5, locationId: "LOC-TERM-B", name: "Bến cuối FPTU", distanceFromStartKm: totalKm },
+      ],
+    };
+    const denseGeometry: RouteGeometry = {
+      ...td03.geometry,
+      stopVertexIndices: [0, 10, 11, td03.geometry.coordinates.length - 1, td03.geometry.coordinates.length - 1],
+      stopDistancesKm: [0, 1.0, 1.015, totalKm, totalKm],
+    };
+
+    const denseEngine = new SimulationEngine({
+      initialSimulatedEpochMs: utc7(2026, 12, 3, 10, 0),
+      timeScale: 10,
+      autoLoop: false,
+      enableSpeedVariation: false,
+    });
+    denseEngine.syncActiveTrips([{ trip: denseTrip, geometry: denseGeometry }]);
+    denseEngine.startVehicle(denseTrip.tripId);
+
+    const dwelledOrders = new Set<number>();
+    let terminalDwellSeen = false;
+    for (let i = 0; i < 600; i += 1) {
+      denseEngine.step(0.25);
+      const st = denseEngine.getVehicleState(denseTrip.tripId)!;
+      if (st.status === "DWELLING") {
+        dwelledOrders.add(st.currentStopOrder);
+        if (st.currentStopOrder === 5 && st.remainingDwellSec === TERMINAL_DWELL_SEC) {
+          terminalDwellSeen = true;
+        }
+      }
+      if (st.status === "COMPLETED") break;
+    }
+
+    expect(Array.from(dwelledOrders).sort((a, b) => a - b)).toEqual([2, 3, 4, 5]);
+    expect(terminalDwellSeen).toBe(true);
+    expect(denseEngine.getVehicleState(denseTrip.tripId)!.status).toBe("COMPLETED");
+
+    // 2) Mismatched geometry.stopDistancesKm length + unaligned raw stop distances (> totalKm)
+    const mismatchedTrip: ActiveTrip = {
+      ...td03.trip,
+      tripId: "trip-mismatched",
+      fuelLevelPct: 100,
+      stops: td03.trip.stops.map((s, idx) => ({
+        ...s,
+        distanceFromStartKm: idx === 2 ? totalKm + 5 : 0, // Bogus out-of-bounds raw distances
+      })),
+    };
+    const mismatchedGeometry: RouteGeometry = {
+      ...td03.geometry,
+      stopVertexIndices: [0, td03.geometry.coordinates.length - 1],
+      stopDistancesKm: [0, totalKm], // Length 2 != 3 stops
+    };
+
+    const mismatchEngine = new SimulationEngine({
+      initialSimulatedEpochMs: utc7(2026, 12, 3, 10, 0),
+      timeScale: 10,
+      autoLoop: false,
+      enableSpeedVariation: false,
+    });
+    mismatchEngine.syncActiveTrips([{ trip: mismatchedTrip, geometry: mismatchedGeometry }]);
+    mismatchEngine.startVehicle(mismatchedTrip.tripId);
+
+    for (let i = 0; i < 600; i += 1) {
+      mismatchEngine.step(0.25);
+      if (mismatchEngine.getVehicleState(mismatchedTrip.tripId)!.status === "COMPLETED") break;
+    }
+    expect(mismatchEngine.getVehicleState(mismatchedTrip.tripId)!.status).toBe("COMPLETED");
+
+    // 3) SYNC_ACTIVE_TRIPS shifts target stop distance behind running vehicle progressKm
+    const shiftEngine = new SimulationEngine({
+      initialSimulatedEpochMs: utc7(2026, 12, 3, 10, 0),
+      timeScale: 10,
+      autoLoop: false,
+      enableSpeedVariation: false,
+    });
+    shiftEngine.syncActiveTrips([td03]);
+    shiftEngine.startVehicle(td03.trip.tripId);
+
+    // Advance bus to ~2.0 km (still heading to stop 2 at ~2.51 km)
+    for (let i = 0; i < 70; i += 1) {
+      shiftEngine.step(0.25);
+    }
+    expect(shiftEngine.getVehicleState(td03.trip.tripId)!.progressKm).toBeGreaterThan(1.8);
+    expect(shiftEngine.getVehicleState(td03.trip.tripId)!.currentStopOrder).toBe(2);
+
+    // Refresh geometry where stop 2 now lies at 1.2 km (< current progressKm)
+    const shiftedGeometry: RouteGeometry = {
+      ...td03.geometry,
+      stopDistancesKm: [0, 1.2, totalKm],
+    };
+    shiftEngine.syncActiveTrips([{ trip: td03.trip, geometry: shiftedGeometry }]);
+    expect(shiftEngine.getVehicleState(td03.trip.tripId)!.currentStopOrder).toBe(3);
+
+    for (let i = 0; i < 600; i += 1) {
+      shiftEngine.step(0.25);
+      if (shiftEngine.getVehicleState(td03.trip.tripId)!.status === "COMPLETED") break;
+    }
+    expect(shiftEngine.getVehicleState(td03.trip.tripId)!.status).toBe("COMPLETED");
+  });
+
+  it("handles Auto-Loop ON->OFF and PAUSE->REFUEL->START while halted at terminal with 0% fuel, and guards NaN ETA inputs", () => {
+    const td03 = loadMockTripInput(2);
+    const exactTripFuel = td03.geometry.totalDistanceKm * td03.trip.fuelCostPerKm;
+    const termEmptyTrip: ActiveTrip = {
+      ...td03.trip,
+      tripId: "trip-term-toggle",
+      fuelLevelPct: exactTripFuel,
+    };
+
+    const driveToHaltedTerminal = () => {
+      const engine = new SimulationEngine({
+        initialSimulatedEpochMs: utc7(2026, 12, 3, 10, 0),
+        timeScale: 10,
+        autoLoop: true,
+        enableSpeedVariation: false,
+      });
+      engine.syncActiveTrips([{ trip: termEmptyTrip, geometry: td03.geometry }]);
+      engine.startVehicle(termEmptyTrip.tripId);
+      let sawZeroFuelTerminalDwell = false;
+      for (let i = 0; i < 500; i += 1) {
+        engine.step(0.25);
+        const st = engine.getVehicleState(termEmptyTrip.tripId)!;
+        if (st.status === "DWELLING" && st.currentStopOrder === 3 && st.fuelLevelPct === 0) {
+          sawZeroFuelTerminalDwell = true;
+        }
+      }
+      expect(sawZeroFuelTerminalDwell).toBe(true);
+      const halted = engine.getVehicleState(termEmptyTrip.tripId)!;
+      expect(halted.status).toBe("RUNNING");
+      expect(halted.fuelLevelPct).toBe(0);
+      expect(halted.speedKmh).toBe(0);
+      expect(halted.nextStopName).toBeNull();
+      return engine;
+    };
+
+    // Case A: Toggle Auto-Loop OFF while halted at terminal, then REFUEL_FULL -> transitions to COMPLETED
+    const toggleEngine = driveToHaltedTerminal();
+    toggleEngine.setAutoLoop(false);
+    toggleEngine.refuelFull(termEmptyTrip.tripId);
+    const completed = toggleEngine.getVehicleState(termEmptyTrip.tripId)!;
+    expect(completed.status).toBe("COMPLETED");
+    expect(completed.fuelLevelPct).toBe(100);
+    expect(completed.speedKmh).toBe(0);
+
+    // Case B: Pause while halted at terminal -> REFUEL_FULL -> START immediately loops to stop 1
+    const pauseEngine = driveToHaltedTerminal();
+    pauseEngine.pauseVehicle(termEmptyTrip.tripId);
+    pauseEngine.refuelFull(termEmptyTrip.tripId);
+    expect(pauseEngine.getVehicleState(termEmptyTrip.tripId)!.status).toBe("PAUSED");
+    pauseEngine.startVehicle(termEmptyTrip.tripId);
+    const looped = pauseEngine.getVehicleState(termEmptyTrip.tripId)!;
+    expect(looped.status).toBe("RUNNING");
+    expect(looped.progressKm).toBe(0);
+    expect(looped.currentStopOrder).toBe(2);
+    expect(looped.fuelLevelPct).toBe(100);
+
+    // Case C: Non-finite fromKm / toKm never produce NaN in ETA calculation
+    const indexed = indexPolyline(td03.geometry.coordinates);
+    expect(calculateSegmentTravelSec(indexed, Number.NaN, 5, 40)).toBe(0);
+    expect(calculateSegmentTravelSec(indexed, 0, Number.POSITIVE_INFINITY, 40)).toBe(0);
+    expect(
+      calculateEtaToStop({
+        indexed,
+        stops: td03.trip.stops,
+        targetStop: td03.trip.stops[1],
+        progressKm: Number.NaN,
+        currentStopOrder: 2,
+        status: "RUNNING",
+        remainingDwellSec: 0,
+        fuelLevelPct: 90,
+        avgSpeedKmh: 40,
+        manualTrafficJam: false,
+        simulatedEpochMs: utc7(2026, 12, 3, 10, 0),
+      }),
+    ).toBe(0);
   });
 });

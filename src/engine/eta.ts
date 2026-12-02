@@ -42,6 +42,15 @@ export function calculateSegmentTravelSec(
   avgSpeedKmh: number,
   options: SegmentTravelOptions = {},
 ): number {
+  if (
+    !Number.isFinite(indexed.totalDistanceKm) ||
+    indexed.totalDistanceKm <= 0 ||
+    !Number.isFinite(fromKm) ||
+    !Number.isFinite(toKm)
+  ) {
+    return 0;
+  }
+
   const startKm = Math.max(0, Math.min(indexed.totalDistanceKm, fromKm));
   const endKm = Math.max(0, Math.min(indexed.totalDistanceKm, toKm));
   if (endKm <= startKm) return 0;
