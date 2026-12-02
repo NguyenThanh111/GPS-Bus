@@ -52,6 +52,7 @@ export interface VehicleSimState extends TelemetryPingPayload {
   routeName: string;
   nextStopName: string | null;
   status: VehicleRunStatus;
+  remainingDwellSec: number; // 0 khi không ở trạng thái DWELLING (dùng cộng ETA trên UI & /embed)
   progressKm: number;
   totalDistanceKm: number;
   manualTrafficJam: boolean;
@@ -143,10 +144,10 @@ export interface FleetSnapshot {
    - Tọa độ `(lat, lng)` lấy từ `turf.along(routeLineString, progressKm, { units: "kilometers" })`.
    - **Góc hướng mũi xe `headingDeg`:** tính bằng `turf.bearing(p1, p2)` giữa vị trí hiện tại và điểm phía trước `15m` trên polyline; khi cách bến cuối `< 15m` (cận `totalDistanceKm`), tự động chuyển sang **nhìn lùi `15m`** (`turf.bearing(pBack15m, pCurrent)`). Chuẩn hóa về số nguyên `[0, 359]` bằng công thức **`((Math.round(bearing) % 360) + 360) % 360`**.
 2. **Tiêu hao nhiên liệu (`fuelLevelPct`) & Quy tắc Cạn Xăng `0%`:**
-   - Lưu trữ nội bộ dạng `float64` (tránh sai số làm tròn tích lũy ở tick 20Hz); **chỉ làm tròn 1 chữ số thập phân** (`Number(fuel.toFixed(1))`) tại biên đầu ra `/ping` và UI.
+   - Lưu trữ nội bộ dạng `float64` (tránh sai số làm tròn tích lũy ở tick 20Hz); **chỉ làm tròn 1 chữ số thập phân** tại biên đầu ra `/ping` và UI bằng công thức `fuel <= 0 ? 0 : Math.max(0.1, Number(fuel.toFixed(1)))` (đảm bảo `0.0%` chỉ xuất hiện khi xe thực sự cạn xăng và dừng hẳn, tránh hiện giả `"Hết xăng (0%)"` khi `0 < fuel < 0.05`).
    - Hệ số kẹt xe $k_{\text{jam}} = 1.3$ khi `effectiveSpeedKmh <= 12`, ngược lại $k_{\text{jam}} = 1.0$.
-   - Mức giảm mỗi bước: $\Delta \text{fuel} = \Delta d_{\text{km}} \times 0.8 \times k_{\text{jam}}$, kẹp trong `[0.0, 100.0]`.
-   - **Cạn xăng (`fuelLevelPct <= 0`):** giữ xe dừng hẳn (`speedKmh = 0`), hiển thị nhãn đỏ **`"Hết xăng (0%)"`** kèm nút 1 chạm **`"Đổ đầy 100%"`** (không tự đổ xăng dù `Auto-Loop = ON`); bấm **`"Chạy lại từ đầu"`** khôi phục mức xăng mặc định ban đầu của chuyến.
+   - Mức giảm mỗi bước: $\Delta \text{fuel} = \Delta d_{\text{km}} \times \text{fuelCostPerKm} \times k_{\text{jam}}$ (mặc định `fuelCostPerKm = 0.8`), kẹp trong `[0.0, 100.0]`.
+   - **Cạn xăng (`fuelLevelPct <= 0`):** giữ xe dừng hẳn (`speedKmh = 0`), hiển thị nhãn đỏ **`"Hết xăng (0%)"`** kèm nút 1 chạm **`"Đổ đầy 100%"`** (không tự đổ xăng dù `Auto-Loop = ON`, kể cả nếu vừa chạm bến cuối); bấm **`"Chạy lại từ đầu"`** khôi phục mức xăng mặc định ban đầu của chuyến.
 3. **Tính ETA thực tế đến trạm bất kỳ có `stopOrder >= currentStopOrder`:**
    - Chia phần polyline từ `progressKm` đến `targetStop.distanceFromStartKm` thành các đoạn nhỏ `100m`.
    - Mỗi đoạn nằm trong vùng Hotspot đang kích hoạt (hoặc khi xe đang bật `manualTrafficJam`) được tính với vận tốc `8.0 km/h`; các đoạn thông thoáng tính với `trip.avgSpeedKmh`, cộng thêm `5s` cho mỗi trạm dừng trung gian ở giữa và **cộng thêm `remainingDwellSec`** nếu xe đang ở trạng thái `DWELLING`.
@@ -164,16 +165,16 @@ export interface FleetSnapshot {
 
 | Endpoint nội bộ `GPS-Bus` | Đích gọi sang `F-BUS Backend` | Chu kỳ & Quy tắc bảo vệ |
 | :--- | :--- | :--- |
-| `GET /api/fbus/active-trips` | `GET {FBUS_BASE_URL}/api/telemetry/active-trips` | Kẹp header `X-Telemetry-Key`. Timeout `5000ms`. Áp dụng **SSRF `baseUrl` allowlist** cho runtime override (`localhost`, `127.0.0.1`, `*.onrender.com`, `*.vercel.app`). Chuẩn hóa phòng thủ **`id ?? tripId`**. Khi `5xx`/timeout giữ nguyên đoàn xe hiện tại; làm mới `30s` bảo toàn `progressKm`, `status`, `currentStopOrder`, `fuelLevelPct`, `manualTrafficJam` cho các `tripId` đang chạy; dùng **`modeEpoch`** chống ghi đè khi gạt `Mock ↔ Live`. |
-| `POST /api/fbus/ping` | `POST {FBUS_BASE_URL}/api/telemetry/ping` | Kẹp header `X-Telemetry-Key`, áp dụng SSRF `baseUrl` allowlist, **`AbortSignal.timeout(3000)`**, khóa **`inFlight[tripId]`**, parse an toàn cả response body rỗng **`204`**. Tự tạm dừng bắn ping sau **5 lần liên tiếp `401/403`** cho đến khi cập nhật key. *Lưu ý tích hợp Java DTO F-BUS:* các trường `speedKmh`, `fuelLevelPct`, `headingDeg` có giá trị hợp lệ bằng `0` (`@PositiveOrZero`, không dùng `@Positive`). |
-| `GET / POST /api/fleet/state` | Upstash Redis (`gps-bus:fleet:snapshot`, `EX 60`) hoặc RAM local | Mọi thao tác Upstash bọc trong **`try/catch` với timeout `1500ms`** tự động fallback RAM. Hỗ trợ **`writerId` lease** tránh đè lẫn nhau giữa nhiều tab + **heartbeat `45s`** khi đoàn xe rảnh. `GET` trả `Cache-Control: no-store`. |
+| `GET /api/fbus/active-trips` | `GET {FBUS_BASE_URL}/api/telemetry/active-trips` | Kẹp header `X-Telemetry-Key`. Timeout `5000ms`. Áp dụng **SSRF `baseUrl` allowlist** (parse qua `new URL()`, cấm userinfo `@`, chỉ cho phép `http:`/`https:` với `hostname` khớp chính xác `localhost`/`127.0.0.1`, hoặc `https:` với hậu tố `.onrender.com`/`.vercel.app`). Chuẩn hóa phòng thủ **`id ?? tripId`**. Khi `5xx`/timeout giữ nguyên đoàn xe hiện tại; làm mới `30s` bảo toàn `progressKm`, `status`, `remainingDwellSec`, `currentStopOrder`, `fuelLevelPct`, `manualTrafficJam` cho các `tripId` đang chạy; dùng **`modeEpoch`** chống ghi đè khi gạt `Mock ↔ Live`. |
+| `POST /api/fbus/ping` | `POST {FBUS_BASE_URL}/api/telemetry/ping` | Kẹp header `X-Telemetry-Key`, áp dụng SSRF `baseUrl` allowlist (`new URL()`), **`AbortSignal.timeout(3000)`**, khóa **`inFlight[tripId]`**, parse an toàn cả response body rỗng **`204`**. Tự tạm dừng bắn ping sau **5 lần liên tiếp `401/403`** cho đến khi cập nhật key. *Lưu ý tích hợp Java DTO F-BUS:* các trường `speedKmh`, `fuelLevelPct`, `headingDeg` có giá trị hợp lệ bằng `0` (`@PositiveOrZero`, không dùng `@Positive`). |
+| `GET / POST /api/fleet/state` | Upstash Redis (`gps-bus:fleet:snapshot`, `EX 60`) hoặc RAM local | Mọi thao tác Upstash bọc trong **`try/catch` với timeout `1500ms`** tự động fallback RAM. Hỗ trợ **`writerId` lease** (chấp nhận ghi nếu chưa có snapshot / đã hết hạn `60s` / trùng `writerId` / truyền cờ chiếm quyền rõ ràng; trả `409` nếu tab khác đang giữ lease còn hạn) + **heartbeat `45s`** khi đoàn xe rảnh. `GET` trả `Cache-Control: no-store`. |
 
 ### C.2. Hợp Đồng Nhúng `/embed` & `window.postMessage`
 
 - **URL:** `/embed?tripId=<uuid>&vehicleCode=<encoded>&theme=light|dark&follow=true|false` (mọi query đều không bắt buộc; luôn mã hóa `encodeURIComponent(vehicleCode)` khi tạo link).
 - **Ràng buộc Next.js & Iframe:**
   - Bọc component dùng `useSearchParams()` trong `<Suspense>` (kèm skeleton fallback) để `next build` đạt chuẩn App Router.
-  - Cấu hình header `Content-Security-Policy: frame-ancestors` trong `next.config.ts` cho phép `fbus-shuttle-reservation` và `localhost` nhúng iframe an toàn.
+  - Cấu hình header `Content-Security-Policy: frame-ancestors 'self' http://localhost:3000 https://fbus-shuttle-reservation.vercel.app https://*.vercel.app` trong `next.config.ts` cho `/embed` (và **không** đặt `X-Frame-Options: DENY/SAMEORIGIN` trên `/embed`) để `fbus-shuttle-reservation` và `localhost` nhúng iframe an toàn.
   - Trang `/embed` **luôn polling `GET /api/fleet/state` mỗi `2s`** (do Chrome PSL Storage/BroadcastChannel Partitioning cô lập iframe cross-site trên `*.vercel.app`), dùng `BroadcastChannel("gps-bus-fleet")` làm kênh tăng tốc bổ sung khi cùng origin.
 - **Sự kiện `postMessage` gửi lên cửa sổ cha (`window.parent.postMessage` mỗi 2s):**
   ```json
