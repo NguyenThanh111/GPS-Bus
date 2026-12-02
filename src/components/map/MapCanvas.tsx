@@ -170,8 +170,11 @@ export function MapCanvas({
       const interactiveLayers = [
         "gps-bus-stops-circle",
         "gps-bus-stops-order",
+        "gps-bus-routes-active-congested-core",
+        "gps-bus-routes-active-congested-casing",
         "gps-bus-routes-active-core",
         "gps-bus-routes-active-casing",
+        "gps-bus-routes-secondary-congested",
         "gps-bus-routes-secondary",
       ].filter((layerId) => Boolean(map.getLayer(layerId)));
 

@@ -331,6 +331,8 @@ function EmbedContent() {
         <RoutePolylineLayer
           routes={mapRoutes}
           selectedTripId={primaryTripId}
+          vehicles={filteredVehicles}
+          isRushHour={snapshot?.isRushHour ?? false}
           paddingLayout={EMBED_FIT_PADDING}
           disableAutoFit={followEnabled}
         />

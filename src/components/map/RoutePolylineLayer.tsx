@@ -8,12 +8,23 @@ import {
   useMapContext,
   type MapPaddingLayout,
 } from "@/components/map/MapCanvas";
+import { THUDUC_HOTSPOTS } from "@/data/thuduc-hotspots";
+import {
+  buildCongestedRouteFeatures,
+  type CongestedRouteLineProperties,
+} from "@/lib/routeCongestion";
+import type { TrafficHotspot, VehicleSimState } from "@/types/telemetry";
 import type { LngLatTuple } from "@/types/transit";
 
 export const ROUTES_SOURCE_ID = "gps-bus-routes-source";
+export const ROUTES_CONGESTED_SOURCE_ID = "gps-bus-routes-congested-source";
 export const ROUTES_SECONDARY_LAYER_ID = "gps-bus-routes-secondary";
+export const ROUTES_SECONDARY_CONGESTED_LAYER_ID = "gps-bus-routes-secondary-congested";
 export const ROUTES_ACTIVE_CASING_LAYER_ID = "gps-bus-routes-active-casing";
 export const ROUTES_ACTIVE_CORE_LAYER_ID = "gps-bus-routes-active-core";
+export const ROUTES_ACTIVE_CONGESTED_CASING_LAYER_ID = "gps-bus-routes-active-congested-casing";
+export const ROUTES_ACTIVE_CONGESTED_CORE_LAYER_ID = "gps-bus-routes-active-congested-core";
+export const ROUTES_ACTIVE_CONGESTED_STRIPE_LAYER_ID = "gps-bus-routes-active-congested-stripe";
 export const ROUTES_ACTIVE_ARROWS_LAYER_ID = "gps-bus-routes-active-arrows";
 export const ROUTE_ARROW_IMAGE_ID = "gps-bus-route-arrow";
 
@@ -27,11 +38,16 @@ export interface MapRouteRenderItem {
 export interface RoutePolylineLayerProps {
   routes: readonly MapRouteRenderItem[];
   selectedTripId: string | null;
+  vehicles?: readonly VehicleSimState[];
+  isRushHour?: boolean;
+  hotspots?: readonly TrafficHotspot[];
   paddingLayout?: MapPaddingLayout;
   fitSelectedTrigger?: number;
   disableAutoFit?: boolean;
   onSelectRoute?: (tripId: string) => void;
 }
+
+const EMPTY_VEHICLES: readonly VehicleSimState[] = [];
 
 interface RouteLineProperties {
   tripId: string;
@@ -91,6 +107,9 @@ function createDirectionArrowImage(): ImageData | null {
 export function RoutePolylineLayer({
   routes,
   selectedTripId,
+  vehicles = EMPTY_VEHICLES,
+  isRushHour = false,
+  hotspots = THUDUC_HOTSPOTS,
   paddingLayout = DEFAULT_PADDING_LAYOUT,
   fitSelectedTrigger = 0,
   disableAutoFit = false,
@@ -124,6 +143,27 @@ export function RoutePolylineLayer({
     };
   }, [routes, selectedTripId]);
 
+  const congestedFeatureCollection = useMemo<
+    FeatureCollection<LineString, CongestedRouteLineProperties>
+  >(
+    () =>
+      buildCongestedRouteFeatures({
+        routes,
+        vehicles,
+        isRushHour,
+        hotspots,
+        selectedTripId,
+      }),
+    [routes, vehicles, isRushHour, hotspots, selectedTripId],
+  );
+
+  const congestedFeatureCollectionRef = useRef(congestedFeatureCollection);
+  congestedFeatureCollectionRef.current = congestedFeatureCollection;
+  const lastAppliedCongestedRef = useRef<FeatureCollection<
+    LineString,
+    CongestedRouteLineProperties
+  > | null>(null);
+
   useEffect(() => {
     if (!map || !styleReady || styleVersion === 0) return;
 
@@ -147,9 +187,21 @@ export function RoutePolylineLayer({
       });
     }
 
+    if (!map.getSource(ROUTES_CONGESTED_SOURCE_ID)) {
+      const initialCongested = congestedFeatureCollectionRef.current;
+      map.addSource(ROUTES_CONGESTED_SOURCE_ID, {
+        type: "geojson",
+        data: initialCongested,
+      });
+      lastAppliedCongestedRef.current = initialCongested;
+    }
+
     const secondaryColor = theme === "dark" ? "#94a3b8" : "#64748b";
     const secondaryOpacity = selectedTripId ? 0.36 : 0.64;
+    const secondaryCongestedOpacity = selectedTripId ? 0.55 : 0.82;
     const activeCasingColor = theme === "dark" ? "#0b1120" : "#ffffff";
+    const congestedStripeColor = theme === "dark" ? "#fecaca" : "#7f1d1d";
+    const congestedStripeOpacity = theme === "dark" ? 0.45 : 0.55;
     const beforeId = findRouteBeforeId(map);
 
     const secondaryLineWidthExpr: maplibregl.ExpressionSpecification = [
@@ -162,6 +214,17 @@ export function RoutePolylineLayer({
       3.5,
       17,
       5.5,
+    ];
+    const secondaryCongestedWidthExpr: maplibregl.ExpressionSpecification = [
+      "interpolate",
+      ["linear"],
+      ["zoom"],
+      11,
+      2.7,
+      14,
+      4,
+      17,
+      6,
     ];
     const activeCasingWidthExpr: maplibregl.ExpressionSpecification = [
       "interpolate",
@@ -185,6 +248,39 @@ export function RoutePolylineLayer({
       17,
       8,
     ];
+    const activeCongestedCasingWidthExpr: maplibregl.ExpressionSpecification = [
+      "interpolate",
+      ["linear"],
+      ["zoom"],
+      11,
+      6.5,
+      14,
+      8.5,
+      17,
+      11,
+    ];
+    const activeCongestedCoreWidthExpr: maplibregl.ExpressionSpecification = [
+      "interpolate",
+      ["linear"],
+      ["zoom"],
+      11,
+      4.5,
+      14,
+      6.5,
+      17,
+      9,
+    ];
+    const activeCongestedStripeWidthExpr: maplibregl.ExpressionSpecification = [
+      "interpolate",
+      ["linear"],
+      ["zoom"],
+      11,
+      2,
+      14,
+      3,
+      17,
+      4.2,
+    ];
     const activeArrowSizeExpr: maplibregl.ExpressionSpecification = [
       "interpolate",
       ["linear"],
@@ -197,6 +293,7 @@ export function RoutePolylineLayer({
       1.08,
     ];
 
+    // 1. Secondary free-flow routes
     if (!map.getLayer(ROUTES_SECONDARY_LAYER_ID)) {
       map.addLayer(
         {
@@ -221,6 +318,35 @@ export function RoutePolylineLayer({
       map.setPaintProperty(ROUTES_SECONDARY_LAYER_ID, "line-opacity", secondaryOpacity);
     }
 
+    // 2. Secondary congested crimson segments
+    if (!map.getLayer(ROUTES_SECONDARY_CONGESTED_LAYER_ID)) {
+      map.addLayer(
+        {
+          id: ROUTES_SECONDARY_CONGESTED_LAYER_ID,
+          type: "line",
+          source: ROUTES_CONGESTED_SOURCE_ID,
+          filter: ["!=", ["get", "isSelected"], true],
+          layout: {
+            "line-cap": "round",
+            "line-join": "round",
+          },
+          paint: {
+            "line-color": "#dc2626",
+            "line-width": secondaryCongestedWidthExpr,
+            "line-opacity": secondaryCongestedOpacity,
+          },
+        },
+        beforeId,
+      );
+    } else {
+      map.setPaintProperty(
+        ROUTES_SECONDARY_CONGESTED_LAYER_ID,
+        "line-opacity",
+        secondaryCongestedOpacity,
+      );
+    }
+
+    // 3. Active route casing
     if (!map.getLayer(ROUTES_ACTIVE_CASING_LAYER_ID)) {
       map.addLayer(
         {
@@ -244,6 +370,7 @@ export function RoutePolylineLayer({
       map.setPaintProperty(ROUTES_ACTIVE_CASING_LAYER_ID, "line-color", activeCasingColor);
     }
 
+    // 4. Active route FPT Orange core
     if (!map.getLayer(ROUTES_ACTIVE_CORE_LAYER_ID)) {
       map.addLayer(
         {
@@ -265,6 +392,91 @@ export function RoutePolylineLayer({
       );
     }
 
+    // 5. Active congested segment casing (crisp visual break from #f37021)
+    if (!map.getLayer(ROUTES_ACTIVE_CONGESTED_CASING_LAYER_ID)) {
+      map.addLayer(
+        {
+          id: ROUTES_ACTIVE_CONGESTED_CASING_LAYER_ID,
+          type: "line",
+          source: ROUTES_CONGESTED_SOURCE_ID,
+          filter: ["==", ["get", "isSelected"], true],
+          layout: {
+            "line-cap": "round",
+            "line-join": "round",
+          },
+          paint: {
+            "line-color": activeCasingColor,
+            "line-width": activeCongestedCasingWidthExpr,
+            "line-opacity": 0.96,
+          },
+        },
+        beforeId,
+      );
+    } else {
+      map.setPaintProperty(
+        ROUTES_ACTIVE_CONGESTED_CASING_LAYER_ID,
+        "line-color",
+        activeCasingColor,
+      );
+    }
+
+    // 6. Active congested crimson core
+    if (!map.getLayer(ROUTES_ACTIVE_CONGESTED_CORE_LAYER_ID)) {
+      map.addLayer(
+        {
+          id: ROUTES_ACTIVE_CONGESTED_CORE_LAYER_ID,
+          type: "line",
+          source: ROUTES_CONGESTED_SOURCE_ID,
+          filter: ["==", ["get", "isSelected"], true],
+          layout: {
+            "line-cap": "round",
+            "line-join": "round",
+          },
+          paint: {
+            "line-color": "#dc2626",
+            "line-width": activeCongestedCoreWidthExpr,
+            "line-opacity": 1,
+          },
+        },
+        beforeId,
+      );
+    }
+
+    // 7. Active congested slow-traffic stripe texture (projector-safe contrast vs #f37021)
+    if (!map.getLayer(ROUTES_ACTIVE_CONGESTED_STRIPE_LAYER_ID)) {
+      map.addLayer(
+        {
+          id: ROUTES_ACTIVE_CONGESTED_STRIPE_LAYER_ID,
+          type: "line",
+          source: ROUTES_CONGESTED_SOURCE_ID,
+          filter: ["==", ["get", "isSelected"], true],
+          layout: {
+            "line-cap": "butt",
+            "line-join": "round",
+          },
+          paint: {
+            "line-color": congestedStripeColor,
+            "line-width": activeCongestedStripeWidthExpr,
+            "line-opacity": congestedStripeOpacity,
+            "line-dasharray": [1.5, 2.5],
+          },
+        },
+        beforeId,
+      );
+    } else {
+      map.setPaintProperty(
+        ROUTES_ACTIVE_CONGESTED_STRIPE_LAYER_ID,
+        "line-color",
+        congestedStripeColor,
+      );
+      map.setPaintProperty(
+        ROUTES_ACTIVE_CONGESTED_STRIPE_LAYER_ID,
+        "line-opacity",
+        congestedStripeOpacity,
+      );
+    }
+
+    // 8. Active directional arrows (always above congested crimson & stripe, below stops)
     if (!map.getLayer(ROUTES_ACTIVE_ARROWS_LAYER_ID) && map.hasImage(ROUTE_ARROW_IMAGE_ID)) {
       map.addLayer(
         {
@@ -287,7 +499,30 @@ export function RoutePolylineLayer({
     }
   }, [map, styleVersion, styleReady, theme, selectedTripId, featureCollection]);
 
-  // Clean up route layers & source if component unmounts while map stays alive
+  // Dedicated congested GeoJSON sync: avoids re-uploading full route geometry on 400ms vehicle ticks
+  useEffect(() => {
+    if (!map || !styleReady || styleVersion === 0) return;
+    const congestedSource = map.getSource(ROUTES_CONGESTED_SOURCE_ID) as
+      | maplibregl.GeoJSONSource
+      | undefined;
+    if (!congestedSource) return;
+
+    const prev = lastAppliedCongestedRef.current;
+    if (prev === congestedFeatureCollection) return;
+    if (
+      prev !== null &&
+      prev.features.length === 0 &&
+      congestedFeatureCollection.features.length === 0
+    ) {
+      lastAppliedCongestedRef.current = congestedFeatureCollection;
+      return;
+    }
+
+    congestedSource.setData(congestedFeatureCollection);
+    lastAppliedCongestedRef.current = congestedFeatureCollection;
+  }, [map, styleVersion, styleReady, congestedFeatureCollection]);
+
+  // Clean up route layers & sources if component unmounts while map stays alive
   useEffect(() => {
     if (!map) return;
     return () => {
@@ -295,11 +530,18 @@ export function RoutePolylineLayer({
         if (!map.getStyle()) return;
         for (const id of [
           ROUTES_ACTIVE_ARROWS_LAYER_ID,
+          ROUTES_ACTIVE_CONGESTED_STRIPE_LAYER_ID,
+          ROUTES_ACTIVE_CONGESTED_CORE_LAYER_ID,
+          ROUTES_ACTIVE_CONGESTED_CASING_LAYER_ID,
           ROUTES_ACTIVE_CORE_LAYER_ID,
           ROUTES_ACTIVE_CASING_LAYER_ID,
+          ROUTES_SECONDARY_CONGESTED_LAYER_ID,
           ROUTES_SECONDARY_LAYER_ID,
         ]) {
           if (map.getLayer(id)) map.removeLayer(id);
+        }
+        if (map.getSource(ROUTES_CONGESTED_SOURCE_ID)) {
+          map.removeSource(ROUTES_CONGESTED_SOURCE_ID);
         }
         if (map.getSource(ROUTES_SOURCE_ID)) {
           map.removeSource(ROUTES_SOURCE_ID);
@@ -315,6 +557,12 @@ export function RoutePolylineLayer({
     if (!map || !styleReady || styleVersion === 0) return;
 
     let lastHandledEvent: Event | null = null;
+    const interactiveIds = [
+      ROUTES_ACTIVE_CONGESTED_CORE_LAYER_ID,
+      ROUTES_ACTIVE_CORE_LAYER_ID,
+      ROUTES_SECONDARY_CONGESTED_LAYER_ID,
+      ROUTES_SECONDARY_LAYER_ID,
+    ];
 
     const handleRouteClick = (event: maplibregl.MapLayerMouseEvent) => {
       if (event.originalEvent && event.originalEvent === lastHandledEvent) return;
@@ -329,10 +577,7 @@ export function RoutePolylineLayer({
         return;
       }
 
-      const routeLayers = [
-        ROUTES_ACTIVE_CORE_LAYER_ID,
-        ROUTES_SECONDARY_LAYER_ID,
-      ].filter((id) => Boolean(map.getLayer(id)));
+      const routeLayers = interactiveIds.filter((id) => Boolean(map.getLayer(id)));
       const hits =
         routeLayers.length > 0
           ? map.queryRenderedFeatures(event.point, { layers: routeLayers })
@@ -355,7 +600,6 @@ export function RoutePolylineLayer({
       map.getCanvas().style.cursor = "";
     };
 
-    const interactiveIds = [ROUTES_ACTIVE_CORE_LAYER_ID, ROUTES_SECONDARY_LAYER_ID];
     for (const id of interactiveIds) {
       map.on("click", id, handleRouteClick);
       map.on("mouseenter", id, handleMouseEnter);
