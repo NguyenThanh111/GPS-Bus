@@ -45,6 +45,25 @@ const DEFAULT_PADDING_LAYOUT: MapPaddingLayout = {
   isMobile: false,
 };
 
+const STOP_LAYER_ANCHOR_IDS = [
+  "gps-bus-stops-campus-halo",
+  "gps-bus-stops-metro-ring",
+  "gps-bus-stops-circle",
+  "gps-bus-stops-order",
+] as const;
+
+const STOP_INTERACTIVE_LAYER_IDS = [
+  "gps-bus-stops-circle",
+  "gps-bus-stops-order",
+] as const;
+
+function findRouteBeforeId(map: maplibregl.Map): string | undefined {
+  for (const id of STOP_LAYER_ANCHOR_IDS) {
+    if (map.getLayer(id)) return id;
+  }
+  return undefined;
+}
+
 function createDirectionArrowImage(): ImageData | null {
   if (typeof document === "undefined") return null;
   const size = 20;
@@ -104,7 +123,7 @@ export function RoutePolylineLayer({
   }, [routes, selectedTripId]);
 
   useEffect(() => {
-    if (!map || !styleReady || styleVersion === 0 || !map.isStyleLoaded()) return;
+    if (!map || !styleReady || styleVersion === 0) return;
 
     if (!map.hasImage(ROUTE_ARROW_IMAGE_ID)) {
       const arrowImage = createDirectionArrowImage();
@@ -126,96 +145,157 @@ export function RoutePolylineLayer({
       });
     }
 
-    const secondaryColor = theme === "dark" ? "#64748b" : "#64748b";
-    const secondaryOpacity = selectedTripId ? 0.34 : 0.62;
+    const secondaryColor = theme === "dark" ? "#94a3b8" : "#64748b";
+    const secondaryOpacity = selectedTripId ? 0.36 : 0.64;
     const activeCasingColor = theme === "dark" ? "#0b1120" : "#ffffff";
+    const beforeId = findRouteBeforeId(map);
 
     if (!map.getLayer(ROUTES_SECONDARY_LAYER_ID)) {
-      map.addLayer({
-        id: ROUTES_SECONDARY_LAYER_ID,
-        type: "line",
-        source: ROUTES_SOURCE_ID,
-        filter: ["!=", ["get", "isSelected"], true],
-        layout: {
-          "line-cap": "round",
-          "line-join": "round",
+      map.addLayer(
+        {
+          id: ROUTES_SECONDARY_LAYER_ID,
+          type: "line",
+          source: ROUTES_SOURCE_ID,
+          filter: ["!=", ["get", "isSelected"], true],
+          layout: {
+            "line-cap": "round",
+            "line-join": "round",
+          },
+          paint: {
+            "line-color": secondaryColor,
+            "line-width": 3.5,
+            "line-opacity": secondaryOpacity,
+          },
         },
-        paint: {
-          "line-color": secondaryColor,
-          "line-width": 3.5,
-          "line-opacity": secondaryOpacity,
-        },
-      });
+        beforeId,
+      );
     } else {
       map.setPaintProperty(ROUTES_SECONDARY_LAYER_ID, "line-color", secondaryColor);
       map.setPaintProperty(ROUTES_SECONDARY_LAYER_ID, "line-opacity", secondaryOpacity);
     }
 
     if (!map.getLayer(ROUTES_ACTIVE_CASING_LAYER_ID)) {
-      map.addLayer({
-        id: ROUTES_ACTIVE_CASING_LAYER_ID,
-        type: "line",
-        source: ROUTES_SOURCE_ID,
-        filter: ["==", ["get", "isSelected"], true],
-        layout: {
-          "line-cap": "round",
-          "line-join": "round",
+      map.addLayer(
+        {
+          id: ROUTES_ACTIVE_CASING_LAYER_ID,
+          type: "line",
+          source: ROUTES_SOURCE_ID,
+          filter: ["==", ["get", "isSelected"], true],
+          layout: {
+            "line-cap": "round",
+            "line-join": "round",
+          },
+          paint: {
+            "line-color": activeCasingColor,
+            "line-width": 9,
+            "line-opacity": 0.92,
+          },
         },
-        paint: {
-          "line-color": activeCasingColor,
-          "line-width": 9,
-          "line-opacity": 0.92,
-        },
-      });
+        beforeId,
+      );
     } else {
       map.setPaintProperty(ROUTES_ACTIVE_CASING_LAYER_ID, "line-color", activeCasingColor);
     }
 
     if (!map.getLayer(ROUTES_ACTIVE_CORE_LAYER_ID)) {
-      map.addLayer({
-        id: ROUTES_ACTIVE_CORE_LAYER_ID,
-        type: "line",
-        source: ROUTES_SOURCE_ID,
-        filter: ["==", ["get", "isSelected"], true],
-        layout: {
-          "line-cap": "round",
-          "line-join": "round",
+      map.addLayer(
+        {
+          id: ROUTES_ACTIVE_CORE_LAYER_ID,
+          type: "line",
+          source: ROUTES_SOURCE_ID,
+          filter: ["==", ["get", "isSelected"], true],
+          layout: {
+            "line-cap": "round",
+            "line-join": "round",
+          },
+          paint: {
+            "line-color": "#f37021",
+            "line-width": 5,
+            "line-opacity": 1,
+          },
         },
-        paint: {
-          "line-color": "#f37021",
-          "line-width": 5,
-          "line-opacity": 1,
-        },
-      });
+        beforeId,
+      );
     }
 
     if (!map.getLayer(ROUTES_ACTIVE_ARROWS_LAYER_ID) && map.hasImage(ROUTE_ARROW_IMAGE_ID)) {
-      map.addLayer({
-        id: ROUTES_ACTIVE_ARROWS_LAYER_ID,
-        type: "symbol",
-        source: ROUTES_SOURCE_ID,
-        filter: ["==", ["get", "isSelected"], true],
-        layout: {
-          "symbol-placement": "line",
-          "symbol-spacing": 88,
-          "icon-image": ROUTE_ARROW_IMAGE_ID,
-          "icon-size": 0.9,
-          "icon-rotation-alignment": "map",
-          "icon-allow-overlap": true,
-          "icon-ignore-placement": true,
+      map.addLayer(
+        {
+          id: ROUTES_ACTIVE_ARROWS_LAYER_ID,
+          type: "symbol",
+          source: ROUTES_SOURCE_ID,
+          filter: ["==", ["get", "isSelected"], true],
+          layout: {
+            "symbol-placement": "line",
+            "symbol-spacing": 88,
+            "icon-image": ROUTE_ARROW_IMAGE_ID,
+            "icon-size": 0.9,
+            "icon-rotation-alignment": "map",
+            "icon-allow-overlap": true,
+            "icon-ignore-placement": true,
+          },
         },
-      });
+        beforeId,
+      );
     }
   }, [map, styleVersion, styleReady, theme, selectedTripId, featureCollection]);
 
-  // Click and hover affordances on route polylines
+  // Clean up route layers & source if component unmounts while map stays alive
   useEffect(() => {
-    if (!map || !styleReady || styleVersion === 0 || !map.isStyleLoaded()) return;
+    if (!map) return;
+    return () => {
+      try {
+        if (!map.getStyle()) return;
+        for (const id of [
+          ROUTES_ACTIVE_ARROWS_LAYER_ID,
+          ROUTES_ACTIVE_CORE_LAYER_ID,
+          ROUTES_ACTIVE_CASING_LAYER_ID,
+          ROUTES_SECONDARY_LAYER_ID,
+        ]) {
+          if (map.getLayer(id)) map.removeLayer(id);
+        }
+        if (map.getSource(ROUTES_SOURCE_ID)) {
+          map.removeSource(ROUTES_SOURCE_ID);
+        }
+      } catch {
+        // Map may already be destroyed during parent unmount
+      }
+    };
+  }, [map]);
+
+  // Click and hover affordances on route polylines (yields to stops on top & deduplicates overlapping hits)
+  useEffect(() => {
+    if (!map || !styleReady || styleVersion === 0) return;
+
+    let lastHandledEvent: Event | null = null;
 
     const handleRouteClick = (event: maplibregl.MapLayerMouseEvent) => {
-      const feature = event.features?.[0];
-      const tripId = feature?.properties?.tripId;
+      if (event.originalEvent && event.originalEvent === lastHandledEvent) return;
+
+      const activeStopLayers = STOP_INTERACTIVE_LAYER_IDS.filter((id) =>
+        Boolean(map.getLayer(id)),
+      );
+      if (
+        activeStopLayers.length > 0 &&
+        map.queryRenderedFeatures(event.point, { layers: activeStopLayers }).length > 0
+      ) {
+        return;
+      }
+
+      const routeLayers = [
+        ROUTES_ACTIVE_CORE_LAYER_ID,
+        ROUTES_SECONDARY_LAYER_ID,
+      ].filter((id) => Boolean(map.getLayer(id)));
+      const hits =
+        routeLayers.length > 0
+          ? map.queryRenderedFeatures(event.point, { layers: routeLayers })
+          : event.features ?? [];
+      const topFeature = hits[0] ?? event.features?.[0];
+      const tripId = topFeature?.properties?.tripId;
       if (typeof tripId === "string" && tripId.length > 0) {
+        if (event.originalEvent) {
+          lastHandledEvent = event.originalEvent;
+        }
         onSelectRouteRef.current?.(tripId);
       }
     };
@@ -228,7 +308,7 @@ export function RoutePolylineLayer({
       map.getCanvas().style.cursor = "";
     };
 
-    const interactiveIds = [ROUTES_SECONDARY_LAYER_ID, ROUTES_ACTIVE_CORE_LAYER_ID];
+    const interactiveIds = [ROUTES_ACTIVE_CORE_LAYER_ID, ROUTES_SECONDARY_LAYER_ID];
     for (const id of interactiveIds) {
       map.on("click", id, handleRouteClick);
       map.on("mouseenter", id, handleMouseEnter);
@@ -244,15 +324,31 @@ export function RoutePolylineLayer({
     };
   }, [map, styleVersion, styleReady]);
 
-  // Dynamic panel-aware fitBounds whenever selectedTripId or fitSelectedTrigger changes
-  const sidebarOpen = paddingLayout.sidebarOpen;
-  const dockExpanded = paddingLayout.dockExpanded;
-  const isMobile = paddingLayout.isMobile;
+  // Dynamic panel-aware fitBounds on route selection, explicit trigger, or first geometry arrival
+  const paddingLayoutRef = useRef<MapPaddingLayout>(paddingLayout);
+  paddingLayoutRef.current = paddingLayout;
+  const lastFittedKeyRef = useRef<string | null>(null);
+
+  const selectedRoute = useMemo(
+    () =>
+      selectedTripId
+        ? routes.find((route) => route.tripId === selectedTripId) ?? null
+        : null,
+    [routes, selectedTripId],
+  );
+  const hasSelectedGeometry = Boolean(selectedRoute && selectedRoute.coordinates.length >= 2);
 
   useEffect(() => {
-    if (!map || !selectedTripId) return;
-    const selectedRoute = routes.find((route) => route.tripId === selectedTripId);
-    if (!selectedRoute || selectedRoute.coordinates.length < 2) return;
+    if (!map || !selectedTripId || !selectedRoute || !hasSelectedGeometry) {
+      if (!selectedTripId) {
+        lastFittedKeyRef.current = null;
+      }
+      return;
+    }
+
+    const fitKey = `${selectedTripId}|${fitSelectedTrigger}`;
+    if (lastFittedKeyRef.current === fitKey) return;
+    lastFittedKeyRef.current = fitKey;
 
     const bounds = new maplibregl.LngLatBounds();
     for (const [lng, lat] of selectedRoute.coordinates) {
@@ -266,13 +362,11 @@ export function RoutePolylineLayer({
       window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
     map.fitBounds(bounds, {
-      padding: computeMapFitBoundsPadding({ sidebarOpen, dockExpanded, isMobile }),
+      padding: computeMapFitBoundsPadding(paddingLayoutRef.current),
       duration: reducedMotion ? 0 : 650,
       maxZoom: 15.2,
     });
-    // Fit on selection or explicit trigger rather than every minor route data refresh
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [map, selectedTripId, fitSelectedTrigger, sidebarOpen, dockExpanded, isMobile]);
+  }, [map, selectedTripId, selectedRoute, hasSelectedGeometry, fitSelectedTrigger]);
 
   return null;
 }

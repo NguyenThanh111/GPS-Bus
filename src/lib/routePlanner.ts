@@ -79,7 +79,8 @@ const THU_DUC_CANONICAL_STOP_IDS = new Set<string>([
   "LOC-LVV",
 ]);
 
-function normalizeStopKey(locationId: string, name?: string): string {
+export function normalizePlannerStopId(locationId: string, name?: string): string {
+  if (!locationId.trim() && !name?.trim()) return "";
   return (
     resolveCanonicalLocationId(locationId) ??
     resolveCanonicalLocationId(name) ??
@@ -95,9 +96,9 @@ export function isThuDucRoute(
   if (/^TD-/i.test(code)) return true;
   if (/^FB-0[1-4](?:$|[^0-9])/i.test(code)) return true;
   if (code === "LEGACY") {
-    if (route.stops.length === 0) return true;
+    if (route.stops.length === 0) return false;
     return route.stops.every((stop) =>
-      THU_DUC_CANONICAL_STOP_IDS.has(normalizeStopKey(stop.locationId, stop.name)),
+      THU_DUC_CANONICAL_STOP_IDS.has(normalizePlannerStopId(stop.locationId, stop.name)),
     );
   }
   return false;
@@ -134,10 +135,10 @@ export function collectPlannerStops(
 
   for (const route of routes) {
     for (const stop of route.stops) {
-      const key = normalizeStopKey(stop.locationId, stop.name);
-      if (!byId.has(key)) {
+      const key = normalizePlannerStopId(stop.locationId, stop.name);
+      if (key && !byId.has(key)) {
         byId.set(key, {
-          locationId: stop.locationId,
+          locationId: key,
           name: stop.name,
           kind: stop.kind,
           lat: stop.lat,
@@ -217,8 +218,8 @@ export function planDirectRoutes(options: PlanDirectRoutesOptions): RoutePlanRes
         ? isRushHour(simulatedEpochMs)
         : false;
 
-  const originKey = originLocationId.trim() ? normalizeStopKey(originLocationId) : "";
-  const destKey = destinationLocationId.trim() ? normalizeStopKey(destinationLocationId) : "";
+  const originKey = originLocationId.trim() ? normalizePlannerStopId(originLocationId) : "";
+  const destKey = destinationLocationId.trim() ? normalizePlannerStopId(destinationLocationId) : "";
 
   if (!originKey || !destKey) {
     return { status: "INCOMPLETE", matches: [], isRushHour: rushHourActive };
@@ -238,7 +239,7 @@ export function planDirectRoutes(options: PlanDirectRoutesOptions): RoutePlanRes
     let destIdx = -1;
 
     for (let i = 0; i < sortedStops.length; i += 1) {
-      const stopKey = normalizeStopKey(sortedStops[i].locationId, sortedStops[i].name);
+      const stopKey = normalizePlannerStopId(sortedStops[i].locationId, sortedStops[i].name);
       if (originIdx === -1 && stopKey === originKey) {
         originIdx = i;
       } else if (originIdx !== -1 && stopKey === destKey) {
@@ -253,8 +254,10 @@ export function planDirectRoutes(options: PlanDirectRoutesOptions): RoutePlanRes
     const destStop = sortedStops[destIdx];
     if (originStop.stopOrder >= destStop.stopOrder) continue;
 
-    // Deduplicate identical routeCode + leg direction (e.g. multiple trips on same route)
-    const signature = `${route.routeCode.trim().toUpperCase()}|${originStop.stopOrder}|${destStop.stopOrder}`;
+    const routeKey = buildRouteKey(sortedStops);
+
+    // Deduplicate identical routeCode + corridor + leg direction while keeping distinct LEGACY corridors
+    const signature = `${route.routeCode.trim().toUpperCase()}|${routeKey}|${originStop.stopOrder}|${destStop.stopOrder}`;
     if (seenSignatures.has(signature)) continue;
     seenSignatures.add(signature);
 
@@ -268,7 +271,6 @@ export function planDirectRoutes(options: PlanDirectRoutesOptions): RoutePlanRes
     const intermediateStopCount = Math.max(0, destIdx - originIdx - 1);
     const dwellSec = intermediateStopCount * INTERMEDIATE_STOP_DWELL_SEC;
 
-    const routeKey = buildRouteKey(sortedStops);
     const geometry = lookupGeometry(routeGeometries, route.tripId, routeKey);
 
     let distanceKm: number;
@@ -374,6 +376,38 @@ export function buildFbusTripsUrl(baseUrl?: string | null): string {
   return new URL("/trips", DEFAULT_FBUS_WEB_URL).toString();
 }
 
+export function isVehicleOutOfFuel(
+  vehicle: Pick<VehicleSimState, "fuelLevelPct">,
+): boolean {
+  return vehicle.fuelLevelPct <= 0;
+}
+
+export function isVehicleLowFuel(
+  vehicle: Pick<VehicleSimState, "fuelLevelPct" | "lowFuelWarning">,
+): boolean {
+  return vehicle.fuelLevelPct > 0 && (vehicle.lowFuelWarning || vehicle.fuelLevelPct < 15);
+}
+
+export function isVehicleCongested(
+  vehicle: Pick<
+    VehicleSimState,
+    "status" | "fuelLevelPct" | "manualTrafficJam" | "inRushHourHotspotId" | "speedKmh"
+  >,
+): boolean {
+  if (
+    vehicle.status === "IDLE" ||
+    vehicle.status === "COMPLETED" ||
+    vehicle.fuelLevelPct <= 0
+  ) {
+    return false;
+  }
+  return (
+    vehicle.manualTrafficJam ||
+    Boolean(vehicle.inRushHourHotspotId) ||
+    (vehicle.status === "RUNNING" && vehicle.speedKmh < 12)
+  );
+}
+
 export function formatEtaVi(etaSec: number | null): string {
   if (etaSec === null || !Number.isFinite(etaSec) || etaSec < 0) return "--";
   if (etaSec === 0) return "Đang tại trạm";
@@ -433,7 +467,7 @@ export function computeStopIncomingEtas(
     hotspots = THUDUC_HOTSPOTS,
   } = input;
 
-  const targetKey = normalizeStopKey(targetStop.locationId, targetStop.name);
+  const targetKey = normalizePlannerStopId(targetStop.locationId, targetStop.name);
   const routesByTripId = new Map<string, FleetSnapshotRoute>();
   for (const route of routes) {
     routesByTripId.set(route.tripId, route);
@@ -456,17 +490,27 @@ export function computeStopIncomingEtas(
     const route = routesByTripId.get(vehicle.tripId);
     if (!route || route.stops.length < 2) continue;
 
-    const matchedStop = route.stops.find(
-      (stop) => normalizeStopKey(stop.locationId, stop.name) === targetKey,
+    const sortedStops = [...route.stops].sort((a, b) => a.stopOrder - b.stopOrder);
+    const matchedIdx = sortedStops.findIndex(
+      (stop) => normalizePlannerStopId(stop.locationId, stop.name) === targetKey,
     );
-    if (!matchedStop) continue;
-    if (matchedStop.stopOrder < vehicle.currentStopOrder) continue;
+    if (matchedIdx === -1) continue;
+    if (sortedStops[matchedIdx].stopOrder < vehicle.currentStopOrder) continue;
 
-    const routeKey = buildRouteKey(route.stops);
+    const routeKey = buildRouteKey(sortedStops);
     const geometry =
       lookupGeometry(routeGeometries, vehicle.tripId, routeKey) ??
-      buildFallbackRouteGeometry(routeKey, route.stops);
+      buildFallbackRouteGeometry(routeKey, sortedStops);
     if (geometry.coordinates.length < 2) continue;
+
+    const alignedStops =
+      geometry.stopDistancesKm.length === sortedStops.length
+        ? sortedStops.map((stop, idx) => ({
+            ...stop,
+            distanceFromStartKm: geometry.stopDistancesKm[idx],
+          }))
+        : sortedStops;
+    const matchedStop = alignedStops[matchedIdx];
 
     let indexed = indexedCache.get(geometry.routeKey);
     if (!indexed) {
@@ -477,7 +521,7 @@ export function computeStopIncomingEtas(
     const avgSpeedKmh = getAvgSpeedForVehicle(tripAvgSpeedKmhById, vehicle);
     const etaSec = calculateEtaToStop({
       indexed,
-      stops: route.stops,
+      stops: alignedStops,
       targetStop: matchedStop,
       progressKm: vehicle.progressKm,
       currentStopOrder: vehicle.currentStopOrder,
@@ -496,7 +540,7 @@ export function computeStopIncomingEtas(
     if (rushHourNow && !vehicle.manualTrafficJam && !vehicle.inRushHourHotspotId) {
       const freeFlowEta = calculateEtaToStop({
         indexed,
-        stops: route.stops,
+        stops: alignedStops,
         targetStop: matchedStop,
         progressKm: vehicle.progressKm,
         currentStopOrder: vehicle.currentStopOrder,

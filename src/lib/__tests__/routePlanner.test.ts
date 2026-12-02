@@ -13,6 +13,9 @@ import {
   DEFAULT_FBUS_WEB_URL,
   filterRoutes,
   isThuDucRoute,
+  isVehicleCongested,
+  isVehicleLowFuel,
+  isVehicleOutOfFuel,
   planDirectRoutes,
   type RoutePlannerRouteInput,
 } from "@/lib/routePlanner";
@@ -257,6 +260,80 @@ describe("routePlanner", () => {
       expect(codes).not.toContain("fb-07-in");
       expect(codes).not.toContain("legacy-non-td");
       expect(isThuDucRoute({ routeCode: "FB-05-IN", stops: [] })).toBe(false);
+      expect(isThuDucRoute({ routeCode: "LEGACY", stops: [] })).toBe(false);
+    });
+
+    it("canonicalizes raw F-BUS stop IDs in collectPlannerStops so StopEtaPopup stays synced", () => {
+      const stops = collectPlannerStops([
+        {
+          tripId: "live-raw",
+          routeCode: "FB-01-IN",
+          routeName: "KTX Khu A -> FPTU",
+          stops: [
+            {
+              stopOrder: 1,
+              locationId: "raw-ktxa-uuid",
+              name: "KTX Khu A ĐHQG",
+              kind: "PICKUP_POINT",
+              lat: 10.8783,
+              lng: 106.8069,
+              distanceFromStartKm: 0,
+            },
+            {
+              stopOrder: 2,
+              locationId: "raw-fptu-uuid",
+              name: "FPTU Campus (Khu CNC)",
+              kind: "CAMPUS",
+              lat: 10.8411,
+              lng: 106.8099,
+              distanceFromStartKm: 5.1,
+            },
+          ],
+        },
+      ]);
+
+      expect(stops.map((s) => s.locationId).sort()).toEqual(["LOC-FPTU", "LOC-KTXA"]);
+    });
+
+    it("keeps distinct LEGACY corridors with identical stopOrder spans instead of falsely deduplicating", () => {
+      const result = planDirectRoutes({
+        originLocationId: "LOC-KTXA",
+        destinationLocationId: "LOC-FPTU",
+        routes: [
+          {
+            tripId: "legacy-direct",
+            routeCode: "LEGACY",
+            routeName: "KTX A → FPTU (Direct)",
+            stops: [
+              { ...ALL_CANONICAL_STOPS_BY_ID["LOC-KTXA"], stopOrder: 1, distanceFromStartKm: 0 },
+              { ...ALL_CANONICAL_STOPS_BY_ID["LOC-FPTU"], stopOrder: 2, distanceFromStartKm: 5.5 },
+            ],
+          },
+          {
+            tripId: "legacy-via-mst",
+            routeCode: "LEGACY",
+            routeName: "KTX A → Suối Tiên → FPTU",
+            stops: [
+              { ...ALL_CANONICAL_STOPS_BY_ID["LOC-KTXA"], stopOrder: 1, distanceFromStartKm: 0 },
+              { ...ALL_CANONICAL_STOPS_BY_ID["LOC-MST"], stopOrder: 2, distanceFromStartKm: 2.1 },
+              { ...ALL_CANONICAL_STOPS_BY_ID["LOC-FPTU"], stopOrder: 3, distanceFromStartKm: 6.2 },
+            ],
+          },
+          {
+            tripId: "legacy-direct-dup",
+            routeCode: "LEGACY",
+            routeName: "KTX A → FPTU (Direct 2)",
+            stops: [
+              { ...ALL_CANONICAL_STOPS_BY_ID["LOC-KTXA"], stopOrder: 1, distanceFromStartKm: 0 },
+              { ...ALL_CANONICAL_STOPS_BY_ID["LOC-FPTU"], stopOrder: 2, distanceFromStartKm: 5.5 },
+            ],
+          },
+        ],
+        simulatedEpochMs: OFF_PEAK_EPOCH_MS,
+      });
+
+      expect(result.status).toBe("OK");
+      expect(result.matches.map((m) => m.tripId)).toEqual(["legacy-direct", "legacy-via-mst"]);
     });
 
     it("supports diacritic-insensitive Vietnamese search across code, route name, and stop names", () => {
@@ -372,6 +449,80 @@ describe("routePlanner", () => {
       expect(results.map((r) => r.vehicleCode)).toEqual(["03", "01"]);
       expect(results[0].etaSec).toBeLessThan(results[1].etaSec);
       expect(results[1].remainingDwellSec).toBe(4.5);
+    });
+
+    it("handles unsorted stops and un-aligned distanceFromStartKm (0) by aligning to RouteGeometry", () => {
+      const td01 = MOCK_ACTIVE_TRIPS[0];
+      const fptuStop = ALL_CANONICAL_STOPS_BY_ID["LOC-FPTU"];
+      const unalignedStops = [...td01.stops]
+        .reverse()
+        .map((stop) => ({ ...stop, distanceFromStartKm: 0 }));
+
+      const vehicle = makeVehicle({
+        tripId: td01.tripId,
+        currentStopOrder: 2,
+        progressKm: 1.0,
+        status: "RUNNING",
+        fuelLevelPct: 80,
+      });
+
+      const results = computeStopIncomingEtas({
+        targetStop: fptuStop,
+        routes: [
+          {
+            tripId: td01.tripId,
+            routeCode: td01.routeCode,
+            routeName: td01.routeName,
+            stops: unalignedStops,
+          },
+        ],
+        vehicles: [vehicle],
+        routeGeometries: geometries,
+        simulatedEpochMs: OFF_PEAK_EPOCH_MS,
+      });
+
+      expect(results).toHaveLength(1);
+      expect(results[0].remainingDistanceKm).toBeGreaterThan(1);
+      expect(results[0].etaSec).toBeGreaterThan(60);
+    });
+  });
+
+  describe("vehicle status classification helpers", () => {
+    it("does not flag IDLE, COMPLETED, or 0% fuel vehicles as congested even inside a hotspot", () => {
+      const idleInHotspot = makeVehicle({
+        status: "IDLE",
+        speedKmh: 0,
+        inRushHourHotspotId: "HS-NTTD",
+        fuelLevelPct: 80,
+      });
+      const completedInHotspot = makeVehicle({
+        status: "COMPLETED",
+        speedKmh: 0,
+        inRushHourHotspotId: "HS-NTTD",
+        fuelLevelPct: 80,
+      });
+      const outOfFuel = makeVehicle({
+        status: "RUNNING",
+        speedKmh: 0,
+        fuelLevelPct: 0,
+        lowFuelWarning: true,
+      });
+      const runningSlow = makeVehicle({
+        status: "RUNNING",
+        speedKmh: 9.5,
+        fuelLevelPct: 12,
+        lowFuelWarning: true,
+      });
+
+      expect(isVehicleCongested(idleInHotspot)).toBe(false);
+      expect(isVehicleCongested(completedInHotspot)).toBe(false);
+      expect(isVehicleCongested(outOfFuel)).toBe(false);
+      expect(isVehicleOutOfFuel(outOfFuel)).toBe(true);
+      expect(isVehicleLowFuel(outOfFuel)).toBe(false);
+
+      expect(isVehicleCongested(runningSlow)).toBe(true);
+      expect(isVehicleLowFuel(runningSlow)).toBe(true);
+      expect(isVehicleOutOfFuel(runningSlow)).toBe(false);
     });
   });
 });

@@ -13,18 +13,19 @@ import {
   TrainFront,
 } from "lucide-react";
 import { useMemo } from "react";
-import {
-  isVehicleCongested,
-  isVehicleLowFuel,
-  isVehicleOutOfFuel,
-} from "@/components/map/BusMarkerLayer";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { buildRouteKey } from "@/data/thuduc-stops";
 import { calculateEtaToStop } from "@/engine/eta";
 import { indexPolyline } from "@/engine/polyline";
 import { buildFallbackRouteGeometry } from "@/lib/osrm";
-import { formatDistanceVi, formatEtaVi } from "@/lib/routePlanner";
+import {
+  formatDistanceVi,
+  formatEtaVi,
+  isVehicleCongested,
+  isVehicleLowFuel,
+  isVehicleOutOfFuel,
+} from "@/lib/routePlanner";
 import type {
   FleetSnapshotRoute,
   StopKind,
@@ -84,10 +85,16 @@ export function RouteStopTimeline({
   onSelectStop,
   onToggleFollow,
 }: RouteStopTimelineProps) {
-  const sortedStops = useMemo(
-    () => [...route.stops].sort((a, b) => a.stopOrder - b.stopOrder),
-    [route.stops],
-  );
+  const sortedStops = useMemo(() => {
+    const ordered = [...route.stops].sort((a, b) => a.stopOrder - b.stopOrder);
+    if (geometry && geometry.stopDistancesKm.length === ordered.length) {
+      return ordered.map((stop, idx) => ({
+        ...stop,
+        distanceFromStartKm: geometry.stopDistancesKm[idx],
+      }));
+    }
+    return ordered;
+  }, [route.stops, geometry]);
 
   const indexed = useMemo(() => {
     const resolved =
@@ -387,7 +394,9 @@ export function RouteStopTimeline({
                     {isDwellingHere ? (
                       <Badge variant="warning" dark={dark} className="font-mono tabular-nums">
                         <Clock className="h-3 w-3" strokeWidth={1.75} aria-hidden="true" />
-                        Đang dừng
+                        {vehicle && vehicle.remainingDwellSec > 0
+                          ? `Dừng ${Math.ceil(vehicle.remainingDwellSec)}s`
+                          : "Đang dừng"}
                       </Badge>
                     ) : etaSec !== null ? (
                       <span
@@ -410,10 +419,26 @@ export function RouteStopTimeline({
                 </button>
 
                 {isBusInNextSegment && vehicle ? (
-                  <div className="mt-1.5 inline-flex items-center gap-1.5 rounded-full bg-fpt-orange-tint px-2.5 py-1 text-[11px] font-semibold text-fpt-orange">
-                    <Bus className="h-3 w-3" strokeWidth={1.75} aria-hidden="true" />
+                  <div
+                    className={`mt-1.5 inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-semibold ${
+                      outOfFuel
+                        ? "bg-[#dc2626]/12 text-status-critical"
+                        : vehicle.status === "PAUSED"
+                          ? "bg-[#d97706]/12 text-status-warning"
+                          : "bg-fpt-orange-tint text-fpt-orange"
+                    }`}
+                  >
+                    {outOfFuel ? (
+                      <Fuel className="h-3 w-3" strokeWidth={1.75} aria-hidden="true" />
+                    ) : (
+                      <Bus className="h-3 w-3" strokeWidth={1.75} aria-hidden="true" />
+                    )}
                     <span className="font-mono tabular-nums">
-                      Xe {vehicle.vehicleCode} đang chạy tới trạm #{nextStop?.stopOrder}
+                      {outOfFuel
+                        ? `Xe ${vehicle.vehicleCode} hết xăng (0%) trước trạm #${nextStop?.stopOrder}`
+                        : vehicle.status === "PAUSED"
+                          ? `Xe ${vehicle.vehicleCode} đang tạm dừng trước trạm #${nextStop?.stopOrder}`
+                          : `Xe ${vehicle.vehicleCode} đang chạy tới trạm #${nextStop?.stopOrder}`}
                     </span>
                   </div>
                 ) : null}
