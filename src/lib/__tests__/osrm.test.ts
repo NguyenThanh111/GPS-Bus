@@ -16,12 +16,14 @@ import {
   THUDUC_STOPS,
   THUDUC_STOPS_BY_ID,
 } from "@/data/thuduc-stops";
-import { haversineKm } from "@/engine/polyline";
+import { haversineKm, indexPolyline, samplePolylineAtKm } from "@/engine/polyline";
 import {
   applyGeometryStopDistances,
+  buildFallbackRouteGeometry,
   clearDynamicOsrmCache,
   getCachedRouteGeometry,
   getPrebakedRouteKeys,
+  resolveAlignedStopCoord,
   resolveRouteGeometry,
 } from "@/lib/osrm";
 
@@ -462,5 +464,36 @@ describe("Thu Duc canonical data & OSRM resolver", () => {
     expect(loopRes.source).toBe("osrm-live");
     expect(loopRes.stopVertexIndices).toEqual([0, 3, 4]);
     expect(loopRes.stopDistancesKm[1]).toBeGreaterThan(3.0);
+  });
+
+  it("snaps rendered stop coordinates onto the aligned road point for resolved OSRM geometries and keeps raw coords on fallback", () => {
+    const trip1 = MOCK_ACTIVE_TRIPS[0];
+    const geom1 = getCachedRouteGeometry(buildRouteKey(trip1.stops));
+    expect(geom1).not.toBeNull();
+
+    // Every stop on all 3 MOCK_ACTIVE_TRIPS snaps to 0.00m of its road polyline dwell point
+    for (const trip of MOCK_ACTIVE_TRIPS) {
+      const geom = getCachedRouteGeometry(buildRouteKey(trip.stops));
+      expect(geom).not.toBeNull();
+      const indexed = indexPolyline(geom!.coordinates);
+      for (let i = 0; i < trip.stops.length; i += 1) {
+        const stop = trip.stops[i];
+        const aligned = resolveAlignedStopCoord(stop, i, geom);
+        const expected = samplePolylineAtKm(indexed, geom!.stopDistancesKm[i]);
+        expect(
+          haversineKm(aligned.lat, aligned.lng, expected.lat, expected.lng) * 1000,
+        ).toBeLessThan(0.01);
+      }
+    }
+
+    // LOC-VGP (stop 0 on TD-01) visibly corrects off-street offset (> 20m) onto the road polyline
+    const vgpStop = trip1.stops[0];
+    const alignedVgp = resolveAlignedStopCoord(vgpStop, 0, geom1);
+    expect(haversineKm(alignedVgp.lat, alignedVgp.lng, vgpStop.lat, vgpStop.lng) * 1000).toBeGreaterThan(20);
+
+    // Fallback geometry preserves raw coordinates untouched
+    const fallbackGeom = buildFallbackRouteGeometry("fallback-key", trip1.stops);
+    const fallbackVgp = resolveAlignedStopCoord(vgpStop, 0, fallbackGeom);
+    expect(fallbackVgp).toEqual({ lat: vgpStop.lat, lng: vgpStop.lng });
   });
 });

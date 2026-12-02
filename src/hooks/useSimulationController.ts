@@ -11,6 +11,7 @@ import {
   type ActiveTripsSyncPayload,
   type PingSchedulerStatus,
 } from "@/engine/pingScheduler";
+import { indexPolyline, samplePolylineAtKm } from "@/engine/polyline";
 import { isRushHour } from "@/engine/rushHour";
 import { useFleetEmbedSync } from "@/hooks/useFleetEmbedSync";
 import {
@@ -178,17 +179,25 @@ function buildInitialMockSnapshot(): FleetSnapshot {
       stops,
     });
     const firstStop = stops[0];
+    const initialPose =
+      geometry.coordinates.length >= 2
+        ? samplePolylineAtKm(indexPolyline(geometry.coordinates), 0)
+        : {
+            lat: firstStop?.lat ?? 10.8411,
+            lng: firstStop?.lng ?? 106.8099,
+            headingDeg: 0,
+          };
     vehicles.push({
       tripId: trip.tripId,
       vehicleCode: trip.vehicleCode,
       routeCode: trip.routeCode,
       routeName: trip.routeName,
-      lat: firstStop?.lat ?? 10.8411,
-      lng: firstStop?.lng ?? 106.8099,
+      lat: initialPose.lat,
+      lng: initialPose.lng,
       speedKmh: 0,
       fuelLevelPct: trip.fuelLevelPct,
       currentStopOrder: firstStop?.stopOrder ?? 1,
-      headingDeg: 0,
+      headingDeg: initialPose.headingDeg,
       nextStopName: stops[1]?.name ?? null,
       status: "IDLE",
       remainingDwellSec: 0,

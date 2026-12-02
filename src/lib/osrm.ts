@@ -1,6 +1,11 @@
 import osrmCacheJson from "@/data/thuduc-osrm-cache.json";
 import { buildRouteKey, type RouteKeyStopInput } from "@/data/thuduc-stops";
-import { alignStopsToPolylineVertices, indexPolyline } from "@/engine/polyline";
+import {
+  alignStopsToPolylineVertices,
+  indexPolyline,
+  samplePolylineAtKm,
+  type IndexedPolyline,
+} from "@/engine/polyline";
 import type { TripStop } from "@/types/telemetry";
 import type { CachedOsrmRoute, LngLatTuple, RouteGeometry } from "@/types/transit";
 
@@ -169,6 +174,47 @@ export function buildFallbackRouteGeometry(
     totalDistanceKm: indexed.totalDistanceKm,
     source: "fallback",
   };
+}
+
+const routeIndexedPolylineCache = new WeakMap<RouteGeometry, IndexedPolyline>();
+
+export function getIndexedRouteGeometry(geometry: RouteGeometry): IndexedPolyline | null {
+  if (geometry.coordinates.length < 2) return null;
+  let indexed = routeIndexedPolylineCache.get(geometry);
+  if (!indexed) {
+    try {
+      indexed = indexPolyline(geometry.coordinates);
+      routeIndexedPolylineCache.set(geometry, indexed);
+    } catch {
+      return null;
+    }
+  }
+  return indexed;
+}
+
+export function resolveAlignedStopCoord(
+  stop: Pick<TripStop, "lat" | "lng" | "distanceFromStartKm">,
+  stopIndex: number,
+  geometry: RouteGeometry | null | undefined,
+): { lat: number; lng: number } {
+  if (!geometry || geometry.source === "fallback" || geometry.coordinates.length < 2) {
+    return { lat: stop.lat, lng: stop.lng };
+  }
+  const indexed = getIndexedRouteGeometry(geometry);
+  if (!indexed) {
+    return { lat: stop.lat, lng: stop.lng };
+  }
+  const km =
+    stopIndex >= 0 &&
+    stopIndex < geometry.stopDistancesKm.length &&
+    Number.isFinite(geometry.stopDistancesKm[stopIndex])
+      ? geometry.stopDistancesKm[stopIndex]
+      : stop.distanceFromStartKm;
+  if (!Number.isFinite(km)) {
+    return { lat: stop.lat, lng: stop.lng };
+  }
+  const sampled = samplePolylineAtKm(indexed, km);
+  return { lat: sampled.lat, lng: sampled.lng };
 }
 
 export function applyGeometryStopDistances(

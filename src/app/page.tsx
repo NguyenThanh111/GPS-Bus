@@ -25,7 +25,11 @@ import {
 } from "@/components/transit/TransitSidebar";
 import { buildRouteKey, THUDUC_STOPS } from "@/data/thuduc-stops";
 import { useSimulationController } from "@/hooks/useSimulationController";
-import { buildFallbackRouteGeometry, getCachedRouteGeometry } from "@/lib/osrm";
+import {
+  buildFallbackRouteGeometry,
+  getCachedRouteGeometry,
+  resolveAlignedStopCoord,
+} from "@/lib/osrm";
 import { normalizePlannerStopId } from "@/lib/routePlanner";
 import type { TripStop } from "@/types/telemetry";
 import type { CanonicalStop } from "@/types/transit";
@@ -141,37 +145,61 @@ export default function HomePage() {
     return list;
   }, [sim.snapshot.routes, selectedPreviewRoute, sim.routeGeometries]);
 
-  // Build deduplicated stop markers, annotating stopOrder on the currently selected route
+  // Build deduplicated stop markers snapped to aligned road points on resolved route polylines
   const mapStops = useMemo<MapStopRenderItem[]>(() => {
     const byKey = new Map<string, MapStopRenderItem>();
+    const alignedKeys = new Set<string>();
     const selectedStopKey = selectedStop
       ? normalizePlannerStopId(selectedStop.locationId, selectedStop.name)
       : null;
 
-    const addStop = (stop: CanonicalStop) => {
+    const lookupRouteGeometry = (tripId: string, stops: readonly TripStop[]) => {
+      const routeKey = buildRouteKey(stops);
+      return (
+        sim.routeGeometries.get(tripId) ??
+        sim.routeGeometries.get(routeKey) ??
+        getCachedRouteGeometry(routeKey)
+      );
+    };
+
+    const upsertStop = (
+      stop: CanonicalStop,
+      coord: { lat: number; lng: number },
+      isAligned: boolean,
+    ) => {
       const key = normalizePlannerStopId(stop.locationId, stop.name);
-      if (!key || byKey.has(key)) return;
+      if (!key) return;
+      if (byKey.has(key) && (!isAligned || alignedKeys.has(key))) return;
+      if (isAligned) {
+        alignedKeys.add(key);
+      }
       byKey.set(key, {
         locationId: key,
         name: stop.name,
         kind: stop.kind,
-        lat: stop.lat,
-        lng: stop.lng,
+        lat: coord.lat,
+        lng: coord.lng,
         stopOrder: null,
         isSelected: selectedStopKey !== null && selectedStopKey === key,
         isOnSelectedRoute: false,
       });
     };
 
-    if (sim.dataSourceMode === "MOCK") {
-      for (const stop of THUDUC_STOPS) {
-        addStop(stop);
+    for (const route of sim.snapshot.routes) {
+      const geom = lookupRouteGeometry(route.tripId, route.stops);
+      const isAligned = Boolean(geom && geom.source !== "fallback" && geom.coordinates.length >= 2);
+      for (let i = 0; i < route.stops.length; i += 1) {
+        const stop = route.stops[i];
+        const coord = isAligned
+          ? resolveAlignedStopCoord(stop, i, geom)
+          : { lat: stop.lat, lng: stop.lng };
+        upsertStop(stop, coord, isAligned);
       }
     }
 
-    for (const route of sim.snapshot.routes) {
-      for (const stop of route.stops) {
-        addStop(stop);
+    if (sim.dataSourceMode === "MOCK") {
+      for (const stop of THUDUC_STOPS) {
+        upsertStop(stop, { lat: stop.lat, lng: stop.lng }, false);
       }
     }
 
@@ -181,15 +209,31 @@ export default function HomePage() {
         : null) ?? selectedPreviewRoute;
 
     if (activeSelectedRoute) {
-      for (const stop of activeSelectedRoute.stops) {
+      const selectedGeom = lookupRouteGeometry(
+        activeSelectedRoute.tripId,
+        activeSelectedRoute.stops,
+      );
+      const hasSelectedAlignedGeom = Boolean(
+        selectedGeom && selectedGeom.source !== "fallback" && selectedGeom.coordinates.length >= 2,
+      );
+
+      for (let i = 0; i < activeSelectedRoute.stops.length; i += 1) {
+        const stop = activeSelectedRoute.stops[i];
         const key = normalizePlannerStopId(stop.locationId, stop.name);
         if (!key) continue;
+        const existing = byKey.get(key);
+        const coord = hasSelectedAlignedGeom
+          ? resolveAlignedStopCoord(stop, i, selectedGeom)
+          : existing
+            ? { lat: existing.lat, lng: existing.lng }
+            : { lat: stop.lat, lng: stop.lng };
+
         byKey.set(key, {
           locationId: key,
           name: stop.name,
           kind: stop.kind,
-          lat: stop.lat,
-          lng: stop.lng,
+          lat: coord.lat,
+          lng: coord.lng,
           stopOrder: stop.stopOrder,
           isSelected: selectedStopKey !== null && selectedStopKey === key,
           isOnSelectedRoute: true,
@@ -201,10 +245,22 @@ export default function HomePage() {
   }, [
     sim.dataSourceMode,
     sim.snapshot.routes,
+    sim.routeGeometries,
     selectedTripId,
     selectedPreviewRoute,
     selectedStop,
   ]);
+
+  const alignedSelectedStop = useMemo<CanonicalStop | null>(() => {
+    if (!selectedStop) return null;
+    const match = mapStops.find((stop) => stop.locationId === selectedStop.locationId);
+    if (!match) return selectedStop;
+    return {
+      ...selectedStop,
+      lat: match.lat,
+      lng: match.lng,
+    };
+  }, [selectedStop, mapStops]);
 
   const paddingLayout = useMemo<MapPaddingLayout>(
     () => ({
@@ -350,6 +406,7 @@ export default function HomePage() {
 
         <BusMarkerLayer
           vehicles={sim.snapshot.vehicles}
+          routeGeometries={sim.routeGeometries}
           selectedTripId={selectedBusTripId}
           followedTripId={followedTripId}
           onSelectVehicle={handleSelectVehicleOnMap}
@@ -360,7 +417,7 @@ export default function HomePage() {
         />
 
         <StopEtaPopup
-          stop={selectedStop}
+          stop={alignedSelectedStop}
           routes={sim.snapshot.routes}
           vehicles={sim.snapshot.vehicles}
           routeGeometries={sim.routeGeometries}
