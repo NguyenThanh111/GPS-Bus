@@ -180,6 +180,12 @@
   .gps-bus-map-dark .maplibregl-ctrl-icon {
     filter: invert(1) brightness(1.1);
   }
+
+  /* Keep MapLibre top-right controls clear of the floating SimulatedClockBar */
+  .gps-bus-workspace .maplibregl-ctrl-top-right {
+    top: 76px;
+    right: 8px;
+  }
 }
 
 @keyframes gps-bus-shimmer {

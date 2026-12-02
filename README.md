@@ -1,96 +1,178 @@
-# GPS-Bus — Hệ Thống Bản Đồ Tuyến Buýt Chuẩn MultiGo & Giả Lập Telemetry TP. Thủ Đức
+# GPS-Bus — Bản Đồ Tuyến Buýt MultiGo & Telemetry Studio TP. Thủ Đức
 
-Ứng dụng độc lập kiêm trung tâm bản đồ giao thông công cộng thời gian thực (lấy cảm hứng từ **MultiGo / BusMap**) và bộ giả lập điều độ GPS thông minh tại **TP. Thủ Đức**, kết nối trực tiếp với hệ thống đặt chỗ **[F-BUS Shuttle Reservation](https://github.com/kiethk/fbus-shuttle-reservation)** và triển khai tối ưu trên **Vercel**.
-
----
-
-## 1. Điểm Nổi Bật Của Hệ Thống
-
-1. **Giao diện Bản đồ Xe Buýt chuẩn MultiGo (`/`):**
-   - Bản đồ Vector **MapLibre GL JS + OpenFreeMap** 60fps hoàn toàn miễn phí, không cần API Key.
-   - **Sidebar Tra cứu Tuyến & Tìm Lộ Trình:** Xem lộ trình bám sát mặt đường thật (OSRM GeoJSON), danh sách trạm dừng theo thứ tự, tìm tuyến đi giữa các điểm tại TP. Thủ Đức và dẫn link đặt chỗ sang F-BUS.
-   - **Theo dõi Xe & Trạm Thời Gian Thực:** Xe buýt di chuyển nội suy mượt 60fps, xoay đầu xe theo góc `headingDeg`; bấm vào trạm xem danh sách xe sắp đến kèm khoảng cách và **ETA thực tế** (tự động cộng thêm độ trễ khi kẹt xe).
-2. **Simulator Studio & Tự Động Kẹt Xe Giờ Cao Điểm TP. Thủ Đức:**
-   - Chạy đồng thời nhiều xe (`"01"`, `"02"`, `"03"`...), hỗ trợ tua thời gian **`1x / 5x / 10x`** (tách biệt hệ số tua với vận tốc thực tế `speedKmh` bắn về Backend).
-   - **Đồng hồ mô phỏng (`UTC+7`) + Vùng đỏ điểm nóng kẹt xe tự động:** Khi đồng hồ rơi vào khung cao điểm sáng (`07:00–08:30`) hoặc chiều (`16:30–18:30`), các nút giao trọng điểm (Ngã tư Thủ Đức, Cửa ngõ Vinhomes Grand Park, Xa lộ Hà Nội – Suối Tiên) tự động bật cảnh báo đỏ; xe đi vào vùng đỏ tự giảm tốc xuống `~8 km/h`.
-   - Hỗ trợ nút cưỡng bức sự cố tức thì cho từng xe lúc thuyết trình: **Kẹt xe (`8 km/h`)**, **Sắp hết xăng (`10%`)**, **Đổ đầy bình (`100%`)** và **Auto-Loop cuối tuyến**.
-3. **Giao tiếp Liên Server với F-BUS & Chia Sẻ Bản Đồ Nhúng (`/embed`):**
-   - Kết nối Server-to-Server qua Next.js BFF Proxy (miễn nhiễm 100% lỗi CORS và bảo mật khóa `X-Telemetry-Key`):
-     - `GET /api/telemetry/active-trips` (mỗi 30s hoặc bấm Refresh)
-     - `POST /api/telemetry/ping` (mỗi 2s/xe, timeout cứng 3s, chống xếp hàng retry dồn)
-   - Cung cấp route nhúng sạch **`/embed?tripId=<uuid>&vehicleCode=01`** đồng bộ xuyên thiết bị qua **Upstash Redis** (tự động fallback về `BroadcastChannel` khi chạy local) và phát sự kiện `window.postMessage` ra trang cha F-BUS.
+Ứng dụng độc lập kiêm bản đồ giao thông công cộng thời gian thực chuẩn **MultiGo** và trung tâm giả lập tín hiệu GPS cho hệ thống **[F-BUS Shuttle Reservation](https://github.com/kiethk/fbus-shuttle-reservation)** tại **TP. Thủ Đức**, tối ưu triển khai trên **Vercel**.
 
 ---
 
-## 2. Kiến Trúc Tổng Quan
+## 1. Tính Năng Cốt Lõi
+
+1. **Bản đồ Giao thông TP. Thủ Đức (`/`):**
+   - Bản đồ Vector **MapLibre GL JS + OpenFreeMap** (`positron` Sáng & `dark` Dark Radar) hoàn toàn miễn phí, không cần API Key.
+   - Đóng gói sẵn 29 tuyến OSRM bám sát đường thật (`src/data/thuduc-osrm-cache.json`) đạt `0ms` offline hit cho cả 3 tuyến Mock Thủ Đức lẫn toàn bộ mạng lưới tuyến F-BUS `FB-01..FB-09`.
+   - `TransitSidebar` gồm tab **Tra cứu tuyến** (lọc theo khu vực Thủ Đức / tìm trạm / timeline) và tab **Tìm lộ trình** (gợi ý tuyến đi thẳng đúng chiều `stopOrder`, cộng độ trễ giờ cao điểm, dẫn link đặt chỗ sang F-BUS `/trips`).
+   - Popup hợp nhất `StopEtaPopup` khi bấm bất kỳ trạm nào trên bản đồ: danh sách xe sắp tới kèm khoảng cách, ETA động và 2 nút nhanh **Đi từ đây** / **Đến đây**.
+2. **Simulator Studio thu gọn & Kẹt xe Giờ Cao Điểm (`UTC+7`):**
+   - Bộ máy vật lý chạy trong **Web Worker** (`20Hz`), nội suy **60fps** mượt mà (shortest-angle lerp + instant snap khi Auto-Loop).
+   - Tua thời gian **`1x / 5x / 10x`** tách biệt hoàn toàn khỏi vận tốc thực tế `speedKmh` bắn về Backend; nút nhảy nhanh **`07:15 Sáng`** và **`17:30 Chiều`** kích hoạt tự động 3 vùng Hotspot kẹt xe TP. Thủ Đức (`~8 km/h`).
+   - Điều khiển từng xe & toàn đoàn: **Chạy tất cả**, **Chạy cụm Thủ Đức**, **Tạm dừng**, **Chạy lại**, **Kẹt xe**, **Sắp hết xăng (10%)**, **Đổ đầy 100%**, và đổi chuyến lịch trình trong chế độ `LIVE`.
+3. **BFF Proxy an toàn với F-BUS & Trang nhúng `/embed`:**
+   - Proxy Server-to-Server chống CORS, chống SSRF (`new URL()` allowlist), không lộ `X-Telemetry-Key`, khóa `inFlight[tripId]`, timeout cứng `3s` cho `/ping` và tự ngắt sau 5 lỗi `401/403`.
+   - Route nhúng sạch **`/embed`** (bọc `<Suspense>`, header `CSP frame-ancestors`), đồng bộ đa thiết bị qua **Upstash Redis** (`/api/fleet/state`, tự động fallback RAM + `BroadcastChannel` khi chạy local) và phát `window.postMessage` mỗi `2s`.
+
+---
+
+## 2. Cài Đặt & Chạy Local (`localhost:3001`)
+
+Yêu cầu: **Node.js 22+** và **npm**.
+
+```bash
+# 1. Cài đặt thư viện
+npm ci
+
+# 2. Tạo tệp biến môi trường local
+cp .env.local.example .env.local
+
+# 3. Khởi chạy server phát triển tại http://localhost:3001
+npm run dev
+```
+
+Kiểm tra chất lượng mã nguồn (đúng bộ lệnh chạy trên GitHub Actions CI):
+
+```bash
+npm run lint
+TZ=UTC npm test
+npm run build
+```
+
+---
+
+## 3. Biến Môi Trường (`.env.local` & Vercel)
+
+| Biến môi trường | Bắt buộc | Giá trị mặc định / Mẫu | Mô tả |
+| :--- | :---: | :--- | :--- |
+| `FBUS_API_BASE_URL` | Có (Live) | `https://fbus-shuttle-reservation.onrender.com` | URL gốc Backend F-BUS (chỉ chạy phía server BFF). |
+| `FBUS_TELEMETRY_KEY` | Có (Live) | `fbus-telemetry-dev-key` | Khóa xác thực `X-Telemetry-Key` gửi lên F-BUS Backend (chỉ gửi tới URL mặc định, không bao giờ rò rỉ sang custom override URL). |
+| `NEXT_PUBLIC_FBUS_WEB_URL` | Tùy chọn | `https://fbus-shuttle-reservation.vercel.app` | URL frontend F-BUS dùng cho nút *"Đặt chỗ trên F-BUS"* (`/trips`). |
+| `UPSTASH_REDIS_REST_URL` | Tùy chọn | *(để trống khi chạy local)* | REST URL của Upstash Redis để đồng bộ `/embed` xuyên thiết bị trên Vercel. |
+| `UPSTASH_REDIS_REST_TOKEN` | Tùy chọn | *(để trống khi chạy local)* | REST Token của Upstash Redis (tự fallback về RAM local + `BroadcastChannel` khi bỏ trống hoặc gián đoạn). |
+
+---
+
+## 4. Triển Khai Lên Vercel
+
+1. Truy cập [Vercel Dashboard](https://vercel.com/new) → Import repository **`NguyenThanh111/GPS-Bus`**.
+2. Giữ nguyên Framework Preset **Next.js**, Node.js Version **22.x**, Build Command `npm run build`.
+3. Khai báo các biến môi trường tại **Settings → Environment Variables**:
+   - `FBUS_API_BASE_URL=https://fbus-shuttle-reservation.onrender.com`
+   - `FBUS_TELEMETRY_KEY=fbus-telemetry-dev-key`
+   - `NEXT_PUBLIC_FBUS_WEB_URL=https://fbus-shuttle-reservation.vercel.app`
+   - *(Khuyến nghị cho demo đa thiết bị)* `UPSTASH_REDIS_REST_URL` và `UPSTASH_REDIS_REST_TOKEN` từ Upstash Redis (tạo miễn phí trên Vercel Marketplace / Upstash Console).
+4. Push hoặc merge PR vào nhánh **`dev`** để kiểm thử trên Preview URL, sau đó merge vào **`main`** để phát hành Production.
+
+---
+
+## 5. Tích Hợp Nhúng `<iframe>` `/embed` Vào `fbus-shuttle-reservation`
+
+### 5.1. Tham số URL `/embed`
 
 ```text
-┌────────────────────────────────────────────────────────────────────────────┐
-│                         GPS-Bus (Vercel / Localhost)                       │
-│                                                                            │
-│  ┌──────────────────────────┐       ┌───────────────────────────────────┐  │
-│  │ Giao diện MultiGo (/)    │◄─────►│ Web Worker Physics & Clock Engine │  │
-│  │ + Simulator Studio Dock  │  60Hz │ (Turf.js + Rush-Hour Hotspots)    │  │
-│  └────────────┬─────────────┘       └─────────────────┬─────────────────┘  │
-│               │ BroadcastChannel (Local 0ms)          │ Mỗi 2s / 30s       │
-│               ▼                                       ▼                    │
-│  ┌──────────────────────────┐       ┌───────────────────────────────────┐  │
-│  │ Trang nhúng (/embed)     │◄─────►│ Next.js Node.js API Route Proxy   │  │
-│  │ (iframe + postMessage)   │ Poll  │ (/api/fbus/* & /api/fleet/state)  │  │
-│  └──────────────────────────┘       └────────┬─────────────────┬────────┘  │
-└──────────────────────────────────────────────┼─────────────────┼───────────┘
-                                               │                 │
-                       X-Telemetry-Key (REST)  │                 │ Snapshot JSON
-                       GET /active-trips (30s) │                 │ (TTL 60s)
-                       POST /ping (2s, TO 3s)  ▼                 ▼
-                            ┌─────────────────────────┐   ┌──────────────┐
-                            │ F-BUS Backend (Render)  │   │ Upstash Redis│
-                            │ Spring Boot + Supabase  │   │ (Cross-device│
-                            └─────────────────────────┘   │ /embed Sync) │
-                                                          └──────────────┘
+https://<your-gps-bus-domain>/embed?tripId=<uuid>&vehicleCode=<encoded>&theme=light|dark&follow=true|false
+```
+
+- Tất cả query params đều tùy chọn; luôn mã hóa `encodeURIComponent(vehicleCode)` khi ghép URL.
+- `next.config.ts` đã mở `Content-Security-Policy: frame-ancestors 'self' http://localhost:3000 http://localhost:3001 https://*.vercel.app;` (không đặt `X-Frame-Options`).
+
+### 5.2. Đoạn mã React / Next.js copy-paste cho `fbus-shuttle-reservation`
+
+```tsx
+"use client";
+
+import { useEffect, useState } from "react";
+
+interface GpsBusTelemetryVehicle {
+  tripId: string;
+  vehicleCode: string;
+  lat: number;
+  lng: number;
+  speedKmh: number;
+  fuelLevelPct: number;
+  currentStopOrder: number;
+  headingDeg: number;
+  etaToNextStopSec: number | null;
+}
+
+interface GpsBusTelemetryMessage {
+  source: "gps-bus-embed";
+  type: "GPS_BUS_TELEMETRY_UPDATE";
+  timestamp: string;
+  vehicles: GpsBusTelemetryVehicle[];
+}
+
+const GPS_BUS_ORIGIN =
+  process.env.NEXT_PUBLIC_GPS_BUS_URL ?? "http://localhost:3001";
+
+export function FbusLiveTrackingIframe({
+  tripId,
+  vehicleCode,
+  theme = "light",
+}: {
+  tripId?: string;
+  vehicleCode?: string;
+  theme?: "light" | "dark";
+}) {
+  const [latest, setLatest] = useState<GpsBusTelemetryVehicle | null>(null);
+
+  const params = new URLSearchParams({ theme, follow: "true" });
+  if (tripId) params.set("tripId", tripId);
+  if (vehicleCode) params.set("vehicleCode", vehicleCode);
+  const iframeSrc = `${GPS_BUS_ORIGIN.replace(/\/+$/, "")}/embed?${params.toString()}`;
+
+  useEffect(() => {
+    const allowedOrigin = new URL(GPS_BUS_ORIGIN).origin;
+
+    const handleMessage = (event: MessageEvent<unknown>) => {
+      if (event.origin !== allowedOrigin) return;
+      const data = event.data as Partial<GpsBusTelemetryMessage> | null;
+      if (
+        !data ||
+        data.source !== "gps-bus-embed" ||
+        data.type !== "GPS_BUS_TELEMETRY_UPDATE" ||
+        !Array.isArray(data.vehicles)
+      ) {
+        return;
+      }
+      setLatest(data.vehicles[0] ?? null);
+    };
+
+    window.addEventListener("message", handleMessage);
+    return () => window.removeEventListener("message", handleMessage);
+  }, []);
+
+  return (
+    <div className="space-y-2">
+      <iframe
+        src={iframeSrc}
+        title="Bản đồ theo dõi xe buýt F-BUS trực tiếp"
+        className="h-[480px] w-full rounded-2xl border border-slate-200"
+        loading="lazy"
+      />
+      {latest ? (
+        <p className="font-mono text-xs tabular-nums text-slate-600">
+          Xe {latest.vehicleCode} · {latest.speedKmh.toFixed(1)} km/h · Xăng{" "}
+          {latest.fuelLevelPct.toFixed(1)}% · Trạm #{latest.currentStopOrder}
+        </p>
+      ) : null}
+    </div>
+  );
+}
 ```
 
 ---
 
-## 3. Tài Liệu Dự Án (`docs/`)
+## 6. Tài Liệu Kiến Trúc & Thiết Kế (`docs/`)
 
-Trước khi phát triển tính năng, vui lòng đọc bộ tài liệu đặc tả chuẩn hóa:
-
-1. [docs/ba/01-brief.md](docs/ba/01-brief.md) — Tóm tắt mục tiêu, vai trò, phạm vi MVP & quản trị rủi ro.
-2. [docs/ba/02-flows.md](docs/ba/02-flows.md) — Luồng nghiệp vụ, State Machine vòng đời xe & Wireframe giao diện.
-3. [docs/ba/03-spec.md](docs/ba/03-spec.md) — Đặc tả kỹ thuật: Mô hình dữ liệu, Công thức vật lý, API Contracts & User Stories.
-4. [docs/ba/04-tasks.md](docs/ba/04-tasks.md) — Kế hoạch chia 12 Tasks (`T-01` → `T-12`) đồng bộ với GitHub Project #5.
-5. [docs/superpowers/specs/2026-12-02-gps-bus-design.md](docs/superpowers/specs/2026-12-02-gps-bus-design.md) — Tài liệu Thiết kế Kiến trúc Hệ thống chi tiết.
-6. [AGENTS.md](AGENTS.md) — Quy ước cấu trúc code, ràng buộc Vercel Serverless & đồng bộ GitHub Project #5.
-
----
-
-## 4. Biến Môi Trường Dự Kiến (`.env.local`)
-
-```env
-# Kết nối Backend F-BUS Shuttle Reservation
-FBUS_API_BASE_URL=https://fbus-shuttle-reservation.onrender.com
-FBUS_TELEMETRY_KEY=your_secret_telemetry_key_here
-
-# Liên kết điều hướng đặt chỗ trên giao diện F-BUS
-NEXT_PUBLIC_FBUS_WEB_URL=https://fbus-shuttle-reservation.vercel.app
-
-# (Tùy chọn) Upstash Redis để đồng bộ trang /embed xuyên nhiều máy tính/điện thoại trên Vercel
-# Nếu để trống khi chạy local, hệ thống tự động dùng RAM + BroadcastChannel
-UPSTASH_REDIS_REST_URL=
-UPSTASH_REDIS_REST_TOKEN=
-```
-
----
-
-## 5. Quy Trình Làm Việc Với Git & GitHub Project #5
-
-- **Board quản lý tiến độ:** [GitHub Project #5 — GPS-Bus](https://github.com/users/NguyenThanh111/projects/5)
-- **Repository:** [NguyenThanh111/GPS-Bus](https://github.com/NguyenThanh111/GPS-Bus)
-- **Quy tắc phân nhánh:**
-  ```bash
-  git checkout dev
-  git pull origin dev
-  git checkout -b feat/t01-nextjs-foundation
-  ```
-  Sau khi hoàn thành và pass `npm run lint && npm test && npm run build`, tạo Pull Request vào nhánh **`dev`** (nhánh `main` chỉ dùng để release lên Vercel phục vụ demo).
+- [DESIGN.md](DESIGN.md) — Quy chuẩn thiết kế MultiGo + Liquid Glass (`#f37021`, `Plus Jakarta Sans` + `Public Sans` + `JetBrains Mono`, 0% emoji).
+- [docs/ba/01-brief.md](docs/ba/01-brief.md) — Mục tiêu, vai trò & phạm vi MVP.
+- [docs/ba/02-flows.md](docs/ba/02-flows.md) — Luồng nghiệp vụ & State Machine vòng đời xe.
+- [docs/ba/03-spec.md](docs/ba/03-spec.md) — Đặc tả kỹ thuật, công thức vật lý & API Contracts.
+- [docs/ba/04-tasks.md](docs/ba/04-tasks.md) — Phân rã 12 Tasks (`T-01` → `T-12`) trên GitHub Project #5.
