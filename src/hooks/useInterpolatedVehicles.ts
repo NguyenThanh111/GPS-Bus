@@ -15,6 +15,7 @@ export const DEFAULT_INTERPOLATION_MS = 100;
 export const MIN_INTERPOLATION_MS = 60;
 export const MAX_INTERPOLATION_MS = 2100;
 export const MAX_INTERPOLATION_JUMP_KM = 1.5;
+const POLYLINE_ALIGNMENT_TOLERANCE_KM = 0.05; // 50m guard against mismatched fallback/OSRM arc-length spaces
 
 const indexedPolylineCache = new WeakMap<RouteGeometry, IndexedPolyline>();
 const scratchPolylineSample: PolylineSample = {
@@ -43,6 +44,47 @@ function getIndexedPolylineForTrip(
   return indexed;
 }
 
+function hasGeometryUpgradedOrSwitched(
+  prev: RouteGeometry | null | undefined,
+  next: RouteGeometry | null | undefined,
+): boolean {
+  if (!prev || !next || prev === next) return false;
+  return prev.routeKey !== next.routeKey || prev.source !== next.source;
+}
+
+function isPoseAlignedToPolyline(
+  pose: Pick<VehiclePose, "lat" | "lng" | "progressKm">,
+  indexed: IndexedPolyline,
+): boolean {
+  if (!Number.isFinite(pose.progressKm) || pose.progressKm < 0) return false;
+  if (pose.progressKm > indexed.totalDistanceKm + POLYLINE_ALIGNMENT_TOLERANCE_KM) {
+    return false;
+  }
+  samplePolylineAtKm(indexed, pose.progressKm, scratchPolylineSample);
+  return (
+    haversineKm(scratchPolylineSample.lat, scratchPolylineSample.lng, pose.lat, pose.lng) <=
+    POLYLINE_ALIGNMENT_TOLERANCE_KM
+  );
+}
+
+function isTrackAlignedToPolyline(
+  track: VehicleInterpolationTrack,
+  indexed: IndexedPolyline,
+): boolean {
+  if (
+    !Number.isFinite(track.from.progressKm) ||
+    !Number.isFinite(track.to.progressKm) ||
+    track.to.progressKm < track.from.progressKm
+  ) {
+    return false;
+  }
+
+  return (
+    isPoseAlignedToPolyline(track.to, indexed) &&
+    isPoseAlignedToPolyline(track.from, indexed)
+  );
+}
+
 export interface VehiclePose {
   lat: number;
   lng: number;
@@ -54,6 +96,7 @@ export interface VehicleInterpolationTrack {
   from: VehiclePose;
   to: VehiclePose;
   state: VehicleSimState;
+  geometry: RouteGeometry | null;
   startMs: number;
   durationMs: number;
   lastReceivedMs: number;
@@ -162,7 +205,7 @@ function sampleTrackPoseAt(
     ? track.from.progressKm + (track.to.progressKm - track.from.progressKm) * alpha
     : track.to.progressKm;
 
-  if (indexed && hasFiniteProgress && track.to.progressKm >= track.from.progressKm) {
+  if (indexed && isTrackAlignedToPolyline(track, indexed)) {
     samplePolylineAtKm(indexed, lerpedKm, scratchPolylineSample);
     return {
       lat: scratchPolylineSample.lat,
@@ -207,12 +250,19 @@ export function syncVehicleInterpolationTracks(
 
     const existing = tracks.get(next.tripId);
     const nextPose = toPose(next);
+    const candidateGeometry = routeGeometries?.get(next.tripId) ?? null;
+    const indexed = getIndexedPolylineForTrip(next.tripId, routeGeometries);
+    const alignedGeometry =
+      candidateGeometry && indexed && isPoseAlignedToPolyline(nextPose, indexed)
+        ? candidateGeometry
+        : null;
 
     if (!existing) {
       tracks.set(next.tripId, {
         from: nextPose,
         to: nextPose,
         state: next,
+        geometry: alignedGeometry,
         startMs: nowMs,
         durationMs: 0,
         lastReceivedMs: nowMs,
@@ -221,11 +271,13 @@ export function syncVehicleInterpolationTracks(
       continue;
     }
 
-    if (reducedMotion || shouldSnapVehicle(existing.to, next)) {
+    const geometryUpgraded = hasGeometryUpgradedOrSwitched(existing.geometry, alignedGeometry);
+    if (reducedMotion || geometryUpgraded || shouldSnapVehicle(existing.to, next)) {
       tracks.set(next.tripId, {
         from: nextPose,
         to: nextPose,
         state: next,
+        geometry: alignedGeometry ?? existing.geometry,
         startMs: nowMs,
         durationMs: 0,
         lastReceivedMs: nowMs,
@@ -242,12 +294,14 @@ export function syncVehicleInterpolationTracks(
 
     if (poseUnchanged) {
       existing.state = next;
+      if (alignedGeometry) {
+        existing.geometry = alignedGeometry;
+      }
       // Keep cadence timestamp fresh during DWELLING/PAUSED so resume does not balloon durationMs to 2100ms
       existing.lastReceivedMs = nowMs;
       continue;
     }
 
-    const indexed = getIndexedPolylineForTrip(next.tripId, routeGeometries);
     const currentSample = sampleTrackPoseAt(existing, nowMs, false, indexed);
     const observedIntervalMs = nowMs - existing.lastReceivedMs;
     const durationMs =
@@ -264,6 +318,7 @@ export function syncVehicleInterpolationTracks(
       },
       to: nextPose,
       state: next,
+      geometry: alignedGeometry ?? existing.geometry,
       startMs: nowMs,
       durationMs,
       lastReceivedMs: nowMs,

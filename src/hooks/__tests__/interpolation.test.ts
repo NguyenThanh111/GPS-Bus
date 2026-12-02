@@ -451,6 +451,123 @@ describe("useInterpolatedVehicles pure helpers", () => {
         .vehicles[0];
       expect(rightAfterSync.progressKm).toBeCloseTo(0.15, 6);
     });
+
+    it("falls back to linear interpolation without clamping to terminal when geometry length disagrees with snapshot progressKm (/embed fallback vs writer OSRM)", () => {
+      // Short 2-point fallback polyline (~220m total) while writer broadcasts OSRM poses at progressKm 0.80 -> 0.90 km
+      const fallbackCoords: LngLatTuple[] = [
+        [106.808, 10.84],
+        [106.81, 10.84],
+      ];
+      const fallbackGeom: RouteGeometry = {
+        ...makeGeometry(fallbackCoords),
+        source: "fallback",
+      };
+      const geometries = new Map<string, RouteGeometry>([["trip-1", fallbackGeom]]);
+
+      // Writer OSRM poses along a different curve further north
+      const v0 = makeVehicle({ lat: 10.845, lng: 106.812, headingDeg: 90, progressKm: 0.8 });
+      const v1 = makeVehicle({ lat: 10.845, lng: 106.813, headingDeg: 90, progressKm: 0.9 });
+
+      const tracks = new Map<string, VehicleInterpolationTrack>();
+      syncVehicleInterpolationTracks(tracks, [v0], 1000, false, geometries);
+      syncVehicleInterpolationTracks(tracks, [v1], 2000, false, geometries);
+
+      const mid = sampleInterpolatedVehicles(tracks, ["trip-1"], 2500, false, geometries).vehicles[0];
+      // Must linearly interpolate near (10.845, 106.8125), NEVER clamp onto fallback terminal (10.84, 106.81)
+      expect(mid.lat).toBeCloseTo(10.845, 5);
+      expect(mid.lng).toBeCloseTo(106.8125, 5);
+    });
+
+    it("handles mid-glide fallback -> osrm-live geometry upgrades without pre-worker teleports or redundant animation", () => {
+      const fallbackCoords: LngLatTuple[] = [
+        [106.808, 10.84],
+        [106.814, 10.84],
+      ];
+      const osrmCoords: LngLatTuple[] = [
+        [106.808, 10.842],
+        [106.811, 10.842],
+        [106.811, 10.845],
+        [106.814, 10.845],
+      ];
+      const fallbackGeom: RouteGeometry = {
+        ...makeGeometry(fallbackCoords),
+        routeKey: "A>B",
+        source: "fallback",
+      };
+      const osrmGeom: RouteGeometry = {
+        ...makeGeometry(osrmCoords),
+        routeKey: "A>B",
+        source: "osrm-live",
+      };
+      const fallbackIndexed = indexPolyline(fallbackCoords);
+      const osrmIndexed = indexPolyline(osrmCoords);
+
+      const fallbackMap = new Map<string, RouteGeometry>([["trip-1", fallbackGeom]]);
+      const osrmMap = new Map<string, RouteGeometry>([["trip-1", osrmGeom]]);
+
+      const tracks = new Map<string, VehicleInterpolationTrack>();
+      const f0 = samplePolylineAtKm(fallbackIndexed, 0.1);
+      const f1 = samplePolylineAtKm(fallbackIndexed, 0.2);
+
+      // 1. Gliding on fallback
+      syncVehicleInterpolationTracks(
+        tracks,
+        [makeVehicle({ lat: f0.lat, lng: f0.lng, headingDeg: f0.headingDeg, progressKm: 0.1 })],
+        1000,
+        false,
+        fallbackMap,
+      );
+      syncVehicleInterpolationTracks(
+        tracks,
+        [makeVehicle({ lat: f1.lat, lng: f1.lng, headingDeg: f1.headingDeg, progressKm: 0.2 })],
+        1200,
+        false,
+        fallbackMap,
+      );
+
+      // 2. React merges osrm-live BEFORE worker replies: rAF must stay near lat=10.840 (fallback), NOT teleport to lat=10.842 (OSRM)
+      const beforeWorkerReply = sampleInterpolatedVehicles(tracks, ["trip-1"], 1300, false, osrmMap)
+        .vehicles[0];
+      expect(beforeWorkerReply.lat).toBeCloseTo(10.84, 5);
+
+      // 3. An in-flight fallback tick from worker arrives after osrmMap merged: still stays on fallback without premature snap
+      const f2 = samplePolylineAtKm(fallbackIndexed, 0.25);
+      syncVehicleInterpolationTracks(
+        tracks,
+        [makeVehicle({ lat: f2.lat, lng: f2.lng, headingDeg: f2.headingDeg, progressKm: 0.25 })],
+        1300,
+        false,
+        osrmMap,
+      );
+      expect(tracks.get("trip-1")?.snapped).toBe(false);
+
+      // 4. Worker replies with upgraded osrm-live pose at same/next progressKm -> snaps cleanly in 1 frame
+      const o0 = samplePolylineAtKm(osrmIndexed, 0.25);
+      syncVehicleInterpolationTracks(
+        tracks,
+        [makeVehicle({ lat: o0.lat, lng: o0.lng, headingDeg: o0.headingDeg, progressKm: 0.25 })],
+        1350,
+        false,
+        osrmMap,
+      );
+      const afterUpgrade = sampleInterpolatedVehicles(tracks, ["trip-1"], 1350, false, osrmMap);
+      expect(afterUpgrade.hasActiveAnimation).toBe(false);
+      expect(afterUpgrade.vehicles[0].snapped).toBe(true);
+      expect(afterUpgrade.vehicles[0].lat).toBeCloseTo(o0.lat, 6);
+      expect(afterUpgrade.vehicles[0].lng).toBeCloseTo(o0.lng, 6);
+
+      // 5. Subsequent OSRM tick glides 0.00m locked onto the OSRM road
+      const o1 = samplePolylineAtKm(osrmIndexed, 0.6);
+      syncVehicleInterpolationTracks(
+        tracks,
+        [makeVehicle({ lat: o1.lat, lng: o1.lng, headingDeg: o1.headingDeg, progressKm: 0.6 })],
+        1550,
+        false,
+        osrmMap,
+      );
+      const osrmMid = sampleInterpolatedVehicles(tracks, ["trip-1"], 1650, false, osrmMap).vehicles[0];
+      expect(distanceToPolylineMeters(osrmMid.lat, osrmMid.lng, osrmCoords)).toBeLessThan(0.01);
+    });
   });
 
   describe("MapLibre marker positioning guardrails", () => {

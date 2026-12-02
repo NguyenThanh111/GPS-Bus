@@ -495,5 +495,9 @@ describe("Thu Duc canonical data & OSRM resolver", () => {
     const fallbackGeom = buildFallbackRouteGeometry("fallback-key", trip1.stops);
     const fallbackVgp = resolveAlignedStopCoord(vgpStop, 0, fallbackGeom);
     expect(fallbackVgp).toEqual({ lat: vgpStop.lat, lng: vgpStop.lng });
+
+    // Pre-baked cached geometries return referentially stable objects so WeakMap polyline caches hit
+    const key1 = buildRouteKey(trip1.stops);
+    expect(getCachedRouteGeometry(key1)).toBe(getCachedRouteGeometry(key1));
   });
 });
