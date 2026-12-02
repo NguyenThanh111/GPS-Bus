@@ -16,6 +16,8 @@ const LOCAL_STORAGE_PREFIX = "gps-bus:osrm:v1:";
 
 // Runtime cache for unseen dynamic stop sequences (never writes to project filesystem)
 const memoryRouteCache = new Map<string, RouteGeometry>();
+// Stable wrapper cache for pre-baked OSRM routes so WeakMap<RouteGeometry, IndexedPolyline> always hits
+const prebakedRouteCache = new Map<string, RouteGeometry>();
 
 export interface OsrmStopInput extends RouteKeyStopInput {
   lat: number;
@@ -122,9 +124,12 @@ export function getPrebakedRouteKeys(): string[] {
 }
 
 export function getCachedRouteGeometry(routeKey: string): RouteGeometry | null {
+  const cachedPrebaked = prebakedRouteCache.get(routeKey);
+  if (cachedPrebaked) return cachedPrebaked;
+
   const prebaked = PREBAKED_OSRM_ROUTES[routeKey];
   if (prebaked) {
-    return {
+    const wrapped: RouteGeometry = {
       routeKey: prebaked.routeKey,
       coordinates: prebaked.coordinates,
       stopVertexIndices: prebaked.stopVertexIndices,
@@ -132,6 +137,8 @@ export function getCachedRouteGeometry(routeKey: string): RouteGeometry | null {
       totalDistanceKm: prebaked.totalDistanceKm,
       source: "osrm-cache",
     };
+    prebakedRouteCache.set(routeKey, wrapped);
+    return wrapped;
   }
 
   const inMemory = memoryRouteCache.get(routeKey);

@@ -411,14 +411,7 @@ export function BusMarkerLayer({
     [map],
   );
 
-  // Drive 60fps polyline-locked interpolation via pure hook
-  useInterpolatedVehicles(vehicles, {
-    onFrame: handleInterpolatedFrame,
-    emitReactState: false,
-    routeGeometries,
-  });
-
-  // Sync MapLibre Marker lifecycles and visual status badges whenever fleet/selection/theme changes
+  // Sync MapLibre Marker lifecycles BEFORE useInterpolatedVehicles so initial synchronous onFrame always finds newly added markers
   useEffect(() => {
     if (!map) return;
 
@@ -448,6 +441,13 @@ export function BusMarkerLayer({
       }
     }
   }, [map, vehicles, activeSelectedTripId, followedTripId, isDark, handleMarkerClick, applyMarkerAppearance]);
+
+  // Drive 60fps polyline-locked interpolation via pure hook
+  useInterpolatedVehicles(vehicles, {
+    onFrame: handleInterpolatedFrame,
+    emitReactState: false,
+    routeGeometries,
+  });
 
   // Keep directional bus nose aligned to street geometry when user rotates map via compass
   useEffect(() => {
@@ -525,10 +525,21 @@ export function BusMarkerLayer({
     }
 
     const container = document.createElement("div");
+    // Directional offset clears the floating vehicleCode pill above the marker without widening side/bottom anchors
     const popup = new maplibregl.Popup({
       closeButton: false,
       closeOnClick: false,
-      offset: 26,
+      offset: {
+        center: [0, 0],
+        top: [0, 22],
+        "top-left": [0, 22],
+        "top-right": [0, 22],
+        bottom: [0, -46],
+        "bottom-left": [0, -46],
+        "bottom-right": [0, -46],
+        left: [22, 0],
+        right: [-22, 0],
+      },
       maxWidth: "320px",
       className: `gps-bus-map-popup ${isDark ? "gps-bus-map-popup-dark" : ""}`.trim(),
     })
