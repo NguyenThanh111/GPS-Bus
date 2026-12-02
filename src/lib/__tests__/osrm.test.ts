@@ -7,8 +7,10 @@ import {
   THUDUC_HOTSPOTS,
 } from "@/data/thuduc-hotspots";
 import {
+  ALL_CANONICAL_STOPS_BY_ID,
   buildRouteKey,
   MOCK_ACTIVE_TRIPS,
+  MOCK_OUTBOUND_ROUTES,
   PREBAKED_ROUTE_KEYS,
   resolveCanonicalLocationId,
   THUDUC_STOPS,
@@ -83,7 +85,8 @@ describe("Thu Duc canonical data & OSRM resolver", () => {
     }
   });
 
-  it("serves all 7 pre-baked routes synchronously with zero network calls", async () => {
+  it("serves all 29 pre-baked Thu Duc & F-BUS routes synchronously with zero network calls", async () => {
+    expect(PREBAKED_ROUTE_KEYS).toHaveLength(29);
     expect(getPrebakedRouteKeys().sort()).toEqual([...PREBAKED_ROUTE_KEYS].sort());
 
     const fetchSpy = vi.fn();
@@ -94,7 +97,8 @@ describe("Thu Duc canonical data & OSRM resolver", () => {
       expect(syncHit?.source).toBe("osrm-cache");
       expect(syncHit?.coordinates.length).toBeGreaterThanOrEqual(50);
 
-      const stops = routeKey.split(">").map((id) => THUDUC_STOPS_BY_ID[id]);
+      const stops = routeKey.split(">").map((id) => ALL_CANONICAL_STOPS_BY_ID[id]);
+      expect(stops.every(Boolean)).toBe(true);
       const resolved = await resolveRouteGeometry(stops, {
         fetchImpl: fetchSpy as unknown as typeof fetch,
       });
@@ -102,20 +106,33 @@ describe("Thu Duc canonical data & OSRM resolver", () => {
       expect(resolved.routeKey).toBe(routeKey);
     }
 
-    // F-BUS DB alias strings must also hit the pre-baked offline cache
+    // F-BUS DB alias strings (including HCMC/Binh Duong corridors) must hit offline cache
     const aliasedRoute = await resolveRouteGeometry(
       [
-        { name: "KTX Khu B", lat: 10.8821, lng: 106.7826 },
+        { name: "KTX Khu B", lat: 10.8822, lng: 106.7825 },
         { name: "FPTU Trống Đồng", lat: 10.8411, lng: 106.8099 },
       ],
       { fetchImpl: fetchSpy as unknown as typeof fetch },
     );
     expect(aliasedRoute.routeKey).toBe("LOC-KTXB>LOC-FPTU");
     expect(aliasedRoute.source).toBe("osrm-cache");
+
+    const fb06Route = await resolveRouteGeometry(
+      [
+        { name: "SC VivoCity Quận 7", lat: 10.7294, lng: 106.7035 },
+        { name: "Lotte Mart Quận 7", lat: 10.7408, lng: 106.7019 },
+        { name: "Chân Cầu Phú Mỹ (Quận 7)", lat: 10.7469, lng: 106.7438 },
+        { name: "Ngã tư MK (Xa lộ Hà Nội)", lat: 10.8286, lng: 106.7623 },
+        { name: "FPTU Campus", lat: 10.8411, lng: 106.8099 },
+      ],
+      { fetchImpl: fetchSpy as unknown as typeof fetch },
+    );
+    expect(fb06Route.routeKey).toBe("LOC-VIVO>LOC-LOTTE7>LOC-CPM>LOC-MK>LOC-FPTU");
+    expect(fb06Route.source).toBe("osrm-cache");
     expect(fetchSpy).not.toHaveBeenCalled();
 
-    // Mock trips match pre-baked stop distances with 0.00m error
-    for (const trip of MOCK_ACTIVE_TRIPS) {
+    // Mock inbound & outbound trips match pre-baked stop distances with 0.00m error
+    for (const trip of [...MOCK_ACTIVE_TRIPS, ...MOCK_OUTBOUND_ROUTES]) {
       const routeKey = buildRouteKey(trip.stops);
       const cached = getCachedRouteGeometry(routeKey);
       expect(cached).not.toBeNull();

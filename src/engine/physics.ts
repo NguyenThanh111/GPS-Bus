@@ -35,9 +35,13 @@ export const MAX_DT_REAL_SEC = 0.25;
 export const INTERMEDIATE_DWELL_SEC = INTERMEDIATE_STOP_DWELL_SEC;
 export const TERMINAL_DWELL_SEC = 10;
 export const MANUAL_TRAFFIC_JAM_SPEED_KMH = 8.0;
+export const CONGESTED_SPEED_CAP_KMH = 11.5; // Keeps jammed/hotspot speed strictly < 12.0 km/h (F-BUS trafficJamAlert)
 export const CONGESTION_FUEL_SPEED_THRESHOLD_KMH = 12;
 export const CONGESTION_FUEL_MULTIPLIER = 1.3;
 export const DEFAULT_FUEL_COST_PER_KM = 0.8;
+export const FBUS_VND_REFERENCE_COST_PER_KM = 4200; // 45-seat F-BUS bus reference -> 0.8%/km
+export const MIN_NORMALIZED_FUEL_PCT_PER_KM = 0.2;
+export const MAX_NORMALIZED_FUEL_PCT_PER_KM = 2.5;
 export const LOW_FUEL_TRIGGER_PCT = 10.0;
 export const LOW_FUEL_WARNING_THRESHOLD_PCT = 15.0;
 export const FULL_FUEL_PCT = 100.0;
@@ -77,6 +81,18 @@ interface InternalVehicleRecord {
 export function clampDtRealSec(rawDtSec: number): number {
   if (!Number.isFinite(rawDtSec) || rawDtSec <= 0) return 0;
   return Math.min(rawDtSec, MAX_DT_REAL_SEC);
+}
+
+// Normalizes F-BUS VNĐ/km (2200..4200) to %/km while preserving direct %/km mock values (<= 20)
+export function resolveFuelBurnPctPerKm(fuelCostPerKm: number): number {
+  if (!Number.isFinite(fuelCostPerKm) || fuelCostPerKm <= 0) {
+    return DEFAULT_FUEL_COST_PER_KM;
+  }
+  if (fuelCostPerKm > 20) {
+    const scaled = (fuelCostPerKm / FBUS_VND_REFERENCE_COST_PER_KM) * DEFAULT_FUEL_COST_PER_KM;
+    return Math.max(MIN_NORMALIZED_FUEL_PCT_PER_KM, Math.min(MAX_NORMALIZED_FUEL_PCT_PER_KM, scaled));
+  }
+  return fuelCostPerKm;
 }
 
 // Guarantees 0.0% is only serialized when internal float64 fuel is truly <= 0
@@ -332,7 +348,7 @@ export class SimulationEngine {
             totalDistanceKm: indexed.totalDistanceKm,
             manualTrafficJam: false,
             inRushHourHotspotId: null,
-            lowFuelWarning: formatFuelPct(initialFuel) <= LOW_FUEL_WARNING_THRESHOLD_PCT,
+            lowFuelWarning: formatFuelPct(initialFuel) < LOW_FUEL_WARNING_THRESHOLD_PCT,
             etaToNextStopSec: null,
             updatedAtMs: nowMs,
           },
@@ -582,12 +598,9 @@ export class SimulationEngine {
     if (effectiveSpeedKmh <= 0) return;
 
     const rawDeltaKm = (effectiveSpeedKmh / 3600) * dtSimSec;
-    const baseFuelCost =
-      Number.isFinite(rec.trip.fuelCostPerKm) && rec.trip.fuelCostPerKm > 0
-        ? rec.trip.fuelCostPerKm
-        : DEFAULT_FUEL_COST_PER_KM;
+    const baseFuelCost = resolveFuelBurnPctPerKm(rec.trip.fuelCostPerKm);
     const congestionMultiplier =
-      effectiveSpeedKmh <= CONGESTION_FUEL_SPEED_THRESHOLD_KMH
+      effectiveSpeedKmh < CONGESTION_FUEL_SPEED_THRESHOLD_KMH
         ? CONGESTION_FUEL_MULTIPLIER
         : 1.0;
     const fuelBurnPerKm = baseFuelCost * congestionMultiplier;
@@ -664,12 +677,18 @@ export class SimulationEngine {
       : 0;
 
     if (rec.manualTrafficJam) {
-      return Math.max(0, MANUAL_TRAFFIC_JAM_SPEED_KMH + wave * 0.6);
+      return Math.min(
+        CONGESTED_SPEED_CAP_KMH,
+        Math.max(0, MANUAL_TRAFFIC_JAM_SPEED_KMH + wave * 0.6),
+      );
     }
 
     if (activeHotspot) {
       const jitter = Math.min(0.8, activeHotspot.congestedSpeedKmh * 0.1);
-      return Math.max(0, activeHotspot.congestedSpeedKmh + wave * jitter);
+      return Math.min(
+        CONGESTED_SPEED_CAP_KMH,
+        Math.max(0, activeHotspot.congestedSpeedKmh + wave * jitter),
+      );
     }
 
     const baseSpeed =
@@ -737,7 +756,7 @@ export class SimulationEngine {
       totalDistanceKm: rec.indexed.totalDistanceKm,
       manualTrafficJam: rec.manualTrafficJam,
       inRushHourHotspotId: activeHotspot?.id ?? null,
-      lowFuelWarning: formattedFuel <= LOW_FUEL_WARNING_THRESHOLD_PCT,
+      lowFuelWarning: formattedFuel < LOW_FUEL_WARNING_THRESHOLD_PCT,
       etaToNextStopSec,
       updatedAtMs: nowMs,
     };
