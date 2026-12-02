@@ -1,0 +1,96 @@
+@import "tailwindcss";
+@import "maplibre-gl/dist/maplibre-gl.css" layer(base);
+
+:root {
+  --color-fpt-orange: #f37021;
+  --color-fpt-orange-hover: #dc5f14;
+  --color-fpt-orange-tint: rgba(243, 112, 33, 0.12);
+  --color-fpt-navy: #0f172a;
+  --color-radar-abyss: #0b1120;
+  --color-canvas: #f8fafc;
+  --color-surface: #ffffff;
+  --color-muted-slate: #475569;
+  --color-caption-slate: #64748b;
+  --color-whisper-border: rgba(15, 23, 42, 0.08);
+  --color-glass-border: rgba(248, 250, 252, 0.12);
+  --color-status-critical: #dc2626;
+  --color-status-warning: #d97706;
+  --color-status-live: #16a34a;
+}
+
+@theme inline {
+  --color-fpt-orange: var(--color-fpt-orange);
+  --color-fpt-orange-hover: var(--color-fpt-orange-hover);
+  --color-fpt-orange-tint: var(--color-fpt-orange-tint);
+  --color-fpt-navy: var(--color-fpt-navy);
+  --color-radar-abyss: var(--color-radar-abyss);
+  --color-canvas: var(--color-canvas);
+  --color-surface: var(--color-surface);
+  --color-muted-slate: var(--color-muted-slate);
+  --color-caption-slate: var(--color-caption-slate);
+  --color-status-critical: var(--color-status-critical);
+  --color-status-warning: var(--color-status-warning);
+  --color-status-live: var(--color-status-live);
+  --font-display: var(--font-display), system-ui, sans-serif;
+  --font-sans: var(--font-sans), system-ui, sans-serif;
+  --font-mono: var(--font-mono), ui-monospace, monospace;
+}
+
+@layer base {
+  html,
+  body {
+    background-color: var(--color-canvas);
+    color: var(--color-fpt-navy);
+  }
+
+  h1,
+  h2,
+  h3,
+  h4 {
+    font-family: var(--font-display), system-ui, sans-serif;
+    letter-spacing: -0.02em;
+  }
+
+  code,
+  kbd,
+  pre,
+  .font-mono {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+@layer components {
+  .liquid-glass {
+    background-color: rgba(255, 255, 255, 0.86);
+    -webkit-backdrop-filter: blur(16px);
+    backdrop-filter: blur(16px);
+    border: 1px solid var(--color-whisper-border);
+    box-shadow: 0 12px 32px -12px rgba(15, 23, 42, 0.16);
+  }
+
+  .liquid-glass-dark {
+    background-color: rgba(15, 23, 42, 0.84);
+    color: #f8fafc;
+    -webkit-backdrop-filter: blur(16px);
+    backdrop-filter: blur(16px);
+    border: 1px solid var(--color-glass-border);
+    box-shadow: 0 12px 32px -12px rgba(15, 23, 42, 0.28);
+  }
+}
+
+@layer utilities {
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
