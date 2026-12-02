@@ -56,8 +56,11 @@ export function setUtc7TimeOfDay(
   seconds = 0,
 ): number {
   const safeBase = Number.isFinite(baseEpochMs) ? baseEpochMs : 0;
+  const safeHours = Number.isFinite(hours) ? hours : 0;
+  const safeMinutes = Number.isFinite(minutes) ? minutes : 0;
+  const safeSeconds = Number.isFinite(seconds) ? seconds : 0;
   const shifted = safeBase + UTC_PLUS_7_OFFSET_MS;
   const utc7MidnightShifted = Math.floor(shifted / MS_PER_DAY) * MS_PER_DAY;
   const utc7MidnightEpochMs = utc7MidnightShifted - UTC_PLUS_7_OFFSET_MS;
-  return utc7MidnightEpochMs + (hours * 3600 + minutes * 60 + seconds) * 1000;
+  return utc7MidnightEpochMs + (safeHours * 3600 + safeMinutes * 60 + safeSeconds) * 1000;
 }

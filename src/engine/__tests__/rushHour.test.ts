@@ -66,6 +66,11 @@ describe("timezone (pure integer UTC+7 math)", () => {
     expect(new Date(jumped).toISOString()).toBe("2026-12-03T00:15:00.000Z");
     expect(formatUtc7Time(jumped)).toBe("07:15");
     expect(getUtc7MinutesOfDay(jumped)).toBe(435);
+
+    // Non-finite time components safely fall back to 0 instead of returning NaN
+    const safeMidnight = setUtc7TimeOfDay(earlyMorningUtc7, Number.NaN, Number.POSITIVE_INFINITY, Number.NaN);
+    expect(Number.isFinite(safeMidnight)).toBe(true);
+    expect(formatUtc7Time(safeMidnight, true)).toBe("00:00:00");
   });
 });
 

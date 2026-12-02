@@ -1,6 +1,7 @@
 import { THUDUC_HOTSPOTS } from "@/data/thuduc-hotspots";
 import { calculateEtaToStop, INTERMEDIATE_STOP_DWELL_SEC } from "@/engine/eta";
 import {
+  alignStopsToPolylineVertices,
   indexPolyline,
   samplePolylineAtKm,
   type IndexedPolyline,
@@ -13,7 +14,6 @@ import {
   jumpToMorningRushHour,
   jumpToRushHourPreset,
 } from "@/engine/rushHour";
-import { applyGeometryStopDistances } from "@/lib/osrm";
 import type {
   DataSourceMode,
   RushHourPreset,
@@ -44,6 +44,7 @@ export const FULL_FUEL_PCT = 100.0;
 
 const DWELL_EPSILON_SEC = 1e-6;
 const FUEL_ZERO_EPSILON = 1e-12;
+const PROGRESS_EPSILON_KM = 1e-12; // 1nm guard against float64 multi-tick accumulation drift
 const SPEED_WAVE_PERIOD_SEC = 18;
 
 export interface SimulationEngineOptions {
@@ -64,6 +65,7 @@ interface InternalVehicleRecord {
   internalFuelLevelPct: number; // Raw float64 to avoid 20Hz rounding drift
   status: VehicleRunStatus;
   pausedFromStatus: "RUNNING" | "DWELLING";
+  haltedAtTerminalAfterDwell: boolean;
   progressKm: number;
   currentStopOrder: number;
   remainingDwellSec: number;
@@ -104,9 +106,37 @@ function hashStringToPhase(value: string): number {
   return ((hash & 0xffff) / 0xffff) * Math.PI * 2;
 }
 
-function normalizeStops(trip: ActiveTrip, geometry: WorkerTripInput["geometry"]): TripStop[] {
+// ponytail: align stops locally without importing osrm.ts so sim.worker avoids bundling 45KB OSRM cache JSON
+function normalizeStops(
+  trip: ActiveTrip,
+  geometry: WorkerTripInput["geometry"],
+  indexed: IndexedPolyline,
+): TripStop[] {
   const sorted = [...trip.stops].sort((a, b) => a.stopOrder - b.stopOrder);
-  return applyGeometryStopDistances(sorted, geometry);
+  if (sorted.length === 0) return [];
+
+  const totalKm = indexed.totalDistanceKm;
+  const hasMatchingDistances =
+    geometry.stopDistancesKm.length === sorted.length &&
+    geometry.stopDistancesKm.every((d) => typeof d === "number" && Number.isFinite(d));
+
+  const rawDistances = hasMatchingDistances
+    ? geometry.stopDistancesKm
+    : alignStopsToPolylineVertices(
+        indexed,
+        sorted.map((s) => [s.lng, s.lat]),
+      ).stopDistancesKm;
+
+  let prevKm = 0;
+  return sorted.map((stop, idx) => {
+    const raw = rawDistances[idx] ?? prevKm;
+    const clamped = Math.max(prevKm, Math.min(totalKm, Number.isFinite(raw) ? raw : prevKm));
+    prevKm = clamped;
+    return {
+      ...stop,
+      distanceFromStartKm: clamped,
+    };
+  });
 }
 
 function clampFuel(value: number): number {
@@ -228,8 +258,8 @@ export class SimulationEngine {
       if (geometry.coordinates.length === 0) continue;
 
       nextIds.add(trip.tripId);
-      const stops = normalizeStops(trip, geometry);
       const indexed = indexPolyline(geometry.coordinates);
+      const stops = normalizeStops(trip, geometry, indexed);
       const existing = this.vehicles.get(trip.tripId);
 
       if (existing) {
@@ -242,16 +272,27 @@ export class SimulationEngine {
           0,
           Math.min(indexed.totalDistanceKm, existing.progressKm),
         );
-        if (
-          stops.length > 0 &&
-          !stops.some((s) => s.stopOrder === existing.currentStopOrder)
-        ) {
-          const nextMatching = stops.find(
-            (s) => s.distanceFromStartKm >= existing.progressKm,
+        if (stops.length > 0) {
+          const matchingTarget = stops.find(
+            (s) => s.stopOrder === existing.currentStopOrder,
           );
-          existing.currentStopOrder = (
-            nextMatching ?? stops[stops.length - 1]
-          ).stopOrder;
+          const isAdvancingStatus =
+            existing.status === "RUNNING" ||
+            (existing.status === "PAUSED" && existing.pausedFromStatus === "RUNNING");
+          const targetShiftedBehind =
+            isAdvancingStatus &&
+            !existing.haltedAtTerminalAfterDwell &&
+            matchingTarget !== undefined &&
+            matchingTarget.distanceFromStartKm < existing.progressKm;
+
+          if (!matchingTarget || targetShiftedBehind) {
+            const nextAhead = stops.find(
+              (s) => s.distanceFromStartKm > existing.progressKm,
+            );
+            existing.currentStopOrder = (
+              nextAhead ?? stops[stops.length - 1]
+            ).stopOrder;
+          }
         }
         this.refreshVehicleOutput(existing, nowMs);
       } else {
@@ -267,6 +308,7 @@ export class SimulationEngine {
           internalFuelLevelPct: initialFuel,
           status: "IDLE",
           pausedFromStatus: "RUNNING",
+          haltedAtTerminalAfterDwell: false,
           progressKm: 0,
           currentStopOrder: firstStopOrder,
           remainingDwellSec: 0,
@@ -315,8 +357,10 @@ export class SimulationEngine {
       rec.status = "RUNNING";
       rec.currentStopOrder = rec.stops[1]?.stopOrder ?? rec.stops[0]?.stopOrder ?? 1;
       rec.remainingDwellSec = 0;
+      rec.haltedAtTerminalAfterDwell = false;
     } else if (rec.status === "PAUSED") {
       rec.status = rec.pausedFromStatus;
+      this.maybeUnblockTerminalAfterRefuel(rec);
     }
 
     this.refreshVehicleOutput(rec, nowMs);
@@ -388,6 +432,7 @@ export class SimulationEngine {
     rec.remainingDwellSec = 0;
     rec.manualTrafficJam = false;
     rec.pausedFromStatus = "RUNNING";
+    rec.haltedAtTerminalAfterDwell = false;
     rec.internalFuelLevelPct =
       rec.initialFuelLevelPct > 0 ? rec.initialFuelLevelPct : FULL_FUEL_PCT;
 
@@ -460,17 +505,15 @@ export class SimulationEngine {
   }
 
   private maybeUnblockTerminalAfterRefuel(rec: InternalVehicleRecord): void {
-    if (rec.status !== "RUNNING" || rec.internalFuelLevelPct <= 0) return;
+    if (
+      !rec.haltedAtTerminalAfterDwell ||
+      rec.status !== "RUNNING" ||
+      rec.internalFuelLevelPct <= 0
+    ) {
+      return;
+    }
 
-    const lastStop = rec.stops[rec.stops.length - 1];
-    if (!lastStop) return;
-
-    const isAtTerminal =
-      rec.currentStopOrder === lastStop.stopOrder &&
-      rec.progressKm >= lastStop.distanceFromStartKm - 1e-9;
-
-    if (!isAtTerminal) return;
-
+    rec.haltedAtTerminalAfterDwell = false;
     if (this.autoLoop) {
       rec.progressKm = 0;
       rec.currentStopOrder = rec.stops[1]?.stopOrder ?? rec.stops[0]?.stopOrder ?? 1;
@@ -497,14 +540,18 @@ export class SimulationEngine {
         if (isTerminal) {
           if (!this.autoLoop) {
             rec.status = "COMPLETED";
+            rec.haltedAtTerminalAfterDwell = false;
           } else if (rec.internalFuelLevelPct > 0) {
             rec.progressKm = 0;
             rec.currentStopOrder = rec.stops[1]?.stopOrder ?? rec.stops[0]?.stopOrder ?? 1;
             rec.status = "RUNNING";
+            rec.haltedAtTerminalAfterDwell = false;
           } else {
             // Auto-Loop ON but fuel hit 0% at terminal: exit DWELLING halted until refueled/restarted
             rec.status = "RUNNING";
-            rec.progressKm = rec.indexed.totalDistanceKm;
+            rec.haltedAtTerminalAfterDwell = true;
+            rec.progressKm =
+              rec.stops[stopIdx]?.distanceFromStartKm ?? rec.indexed.totalDistanceKm;
           }
         } else {
           rec.currentStopOrder = rec.stops[stopIdx + 1].stopOrder;
@@ -519,13 +566,7 @@ export class SimulationEngine {
       return;
     }
 
-    // Defensive check if already sitting at terminal with fuel > 0
-    const lastStop = rec.stops[rec.stops.length - 1];
-    if (
-      lastStop &&
-      rec.currentStopOrder === lastStop.stopOrder &&
-      rec.progressKm >= lastStop.distanceFromStartKm - 1e-9
-    ) {
+    if (rec.haltedAtTerminalAfterDwell) {
       this.maybeUnblockTerminalAfterRefuel(rec);
       if (rec.status !== "RUNNING") return;
     }
@@ -564,15 +605,14 @@ export class SimulationEngine {
     );
     const targetStop = targetStopIndex >= 0 ? rec.stops[targetStopIndex] : undefined;
 
-    // 1D Arc-Length Crossing: immune to off-road stop coordinates (~70m) & 10x speed steps
+    // 1D Arc-Length Crossing: immune to off-road stop coordinates (~70m), 10x speed steps, and coincident stops
     const crossedTargetStop =
       targetStop !== undefined &&
-      prevProgressKm < targetStop.distanceFromStartKm &&
-      candidateNextKm >= targetStop.distanceFromStartKm;
+      candidateNextKm + PROGRESS_EPSILON_KM >= targetStop.distanceFromStartKm;
 
     if (crossedTargetStop && targetStop) {
       const actualDeltaKm = Math.max(0, targetStop.distanceFromStartKm - prevProgressKm);
-      rec.progressKm = targetStop.distanceFromStartKm;
+      rec.progressKm = Math.max(prevProgressKm, targetStop.distanceFromStartKm);
       const burned = actualDeltaKm * fuelBurnPerKm;
       const remainingFuel = rec.internalFuelLevelPct - burned;
       rec.internalFuelLevelPct = remainingFuel <= FUEL_ZERO_EPSILON ? 0 : remainingFuel;
@@ -661,6 +701,7 @@ export class SimulationEngine {
       rec.status === "DWELLING" ? formatRemainingDwellSec(rec.remainingDwellSec) : 0;
 
     const nextStop = this.resolveNextStop(rec);
+    const etaStatus = rec.status === "PAUSED" ? rec.pausedFromStatus : rec.status;
     const etaToNextStopSec = nextStop
       ? calculateEtaToStop({
           indexed: rec.indexed,
@@ -668,7 +709,7 @@ export class SimulationEngine {
           targetStop: nextStop,
           progressKm: rec.progressKm,
           currentStopOrder: rec.currentStopOrder,
-          status: rec.status,
+          status: etaStatus,
           remainingDwellSec: rec.remainingDwellSec,
           fuelLevelPct: rec.internalFuelLevelPct,
           avgSpeedKmh: rec.trip.avgSpeedKmh,
@@ -709,23 +750,19 @@ export class SimulationEngine {
       return rec.stops[1] ?? rec.stops[0] ?? null;
     }
 
+    if (rec.haltedAtTerminalAfterDwell) {
+      return null;
+    }
+
     const currentIdx = rec.stops.findIndex((s) => s.stopOrder === rec.currentStopOrder);
     if (currentIdx === -1) return null;
 
-    if (rec.status === "DWELLING") {
-      // While dwelling at stop k, next stop ahead is stop k+1 (null at terminal stop)
-      return rec.stops[currentIdx + 1] ?? null;
-    }
-
-    // If halted at terminal out of fuel, no further stop ahead
-    const lastStop = rec.stops[rec.stops.length - 1];
     if (
-      rec.internalFuelLevelPct <= 0 &&
-      lastStop &&
-      rec.currentStopOrder === lastStop.stopOrder &&
-      rec.progressKm >= lastStop.distanceFromStartKm - 1e-9
+      rec.status === "DWELLING" ||
+      (rec.status === "PAUSED" && rec.pausedFromStatus === "DWELLING")
     ) {
-      return null;
+      // While dwelling (or paused mid-dwell) at stop k, next stop ahead is stop k+1 (null at terminal)
+      return rec.stops[currentIdx + 1] ?? null;
     }
 
     return rec.stops[currentIdx];
