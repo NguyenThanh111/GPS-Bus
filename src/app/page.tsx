@@ -1,61 +1,437 @@
-import { Bus, MapPin } from "lucide-react";
-import { MOCK_ACTIVE_TRIPS, THUDUC_STOPS } from "@/data/thuduc-stops";
+"use client";
 
-// ponytail: minimal foundation shell until T-07..T-10 mount MapCanvas, TransitSidebar, and SimulatorDock
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { BusMarkerLayer } from "@/components/map/BusMarkerLayer";
+import { HotspotLayer } from "@/components/map/HotspotLayer";
+import {
+  MapCanvas,
+  type MapPaddingLayout,
+  type MapTheme,
+} from "@/components/map/MapCanvas";
+import {
+  RoutePolylineLayer,
+  type MapRouteRenderItem,
+} from "@/components/map/RoutePolylineLayer";
+import { StopEtaPopup } from "@/components/map/StopEtaPopup";
+import { StopLayer, type MapStopRenderItem } from "@/components/map/StopLayer";
+import { SimulatedClockBar } from "@/components/simulator/SimulatedClockBar";
+import {
+  SimulatorDock,
+  type SimulatorDockTab,
+} from "@/components/simulator/SimulatorDock";
+import {
+  TransitSidebar,
+  type TransitSidebarTab,
+} from "@/components/transit/TransitSidebar";
+import { buildRouteKey, THUDUC_STOPS } from "@/data/thuduc-stops";
+import { useSimulationController } from "@/hooks/useSimulationController";
+import { buildFallbackRouteGeometry, getCachedRouteGeometry } from "@/lib/osrm";
+import { normalizePlannerStopId } from "@/lib/routePlanner";
+import type { TripStop } from "@/types/telemetry";
+import type { CanonicalStop } from "@/types/transit";
+
 export default function HomePage() {
+  const sim = useSimulationController();
+
+  const [theme, setTheme] = useState<MapTheme>("light");
+  const [isMobile, setIsMobile] = useState(false);
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [sidebarTab, setSidebarTab] = useState<TransitSidebarTab>("routes");
+  const [dockExpanded, setDockExpanded] = useState(false);
+  const [dockTab, setDockTab] = useState<SimulatorDockTab>("fleet");
+
+  const [selectedTripId, setSelectedTripId] = useState<string | null>(null);
+  const [selectedBusTripId, setSelectedBusTripId] = useState<string | null>(null);
+  const [followedTripId, setFollowedTripId] = useState<string | null>(null);
+  const [fitSelectedTrigger, setFitSelectedTrigger] = useState(0);
+
+  const [selectedStop, setSelectedStop] = useState<CanonicalStop | null>(null);
+  const [originLocationId, setOriginLocationId] = useState("");
+  const [destinationLocationId, setDestinationLocationId] = useState("");
+
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+      return;
+    }
+    const media = window.matchMedia("(max-width: 767px)");
+    const syncViewport = () => {
+      setIsMobile(media.matches);
+    };
+    syncViewport();
+    if (media.matches) {
+      setSidebarOpen(false);
+    }
+    media.addEventListener("change", syncViewport);
+    return () => media.removeEventListener("change", syncViewport);
+  }, []);
+
+  const simulatedEpochMs = useMemo(() => {
+    const parsed = Date.parse(sim.snapshot.simulatedTimeIso);
+    return Number.isFinite(parsed) ? parsed : 0;
+  }, [sim.snapshot.simulatedTimeIso]);
+
+  // Clear stale bus selection / follow state when fleet changes (e.g. Mock <-> Live or trip switch)
+  useEffect(() => {
+    const activeIds = new Set(sim.snapshot.vehicles.map((v) => v.tripId));
+    if (selectedBusTripId && !activeIds.has(selectedBusTripId)) {
+      setSelectedBusTripId(null);
+    }
+    if (followedTripId && !activeIds.has(followedTripId)) {
+      setFollowedTripId(null);
+    }
+  }, [sim.snapshot.vehicles, selectedBusTripId, followedTripId]);
+
+  // Detect when the user clicked a matched outbound/preview route in RoutePlannerTab
+  const selectedPreviewRoute = useMemo(() => {
+    if (!selectedTripId) return null;
+    const isActiveRoute = sim.snapshot.routes.some((r) => r.tripId === selectedTripId);
+    if (isActiveRoute) return null;
+    return sim.plannerRoutes.find((r) => r.tripId === selectedTripId) ?? null;
+  }, [selectedTripId, sim.snapshot.routes, sim.plannerRoutes]);
+
+  const { ensureRouteGeometry } = sim;
+
+  useEffect(() => {
+    if (selectedPreviewRoute) {
+      ensureRouteGeometry({
+        tripId: selectedPreviewRoute.tripId,
+        stops: [...selectedPreviewRoute.stops],
+      });
+    }
+  }, [selectedPreviewRoute, ensureRouteGeometry]);
+
+  // Build route polylines for MapLibre (active fleet routes + selected outbound preview route if any)
+  const mapRoutes = useMemo<MapRouteRenderItem[]>(() => {
+    const list: MapRouteRenderItem[] = [];
+    const seenIds = new Set<string>();
+
+    const appendRoute = (route: {
+      tripId: string;
+      routeCode: string;
+      routeName: string;
+      stops: readonly TripStop[];
+    }) => {
+      if (seenIds.has(route.tripId) || route.stops.length < 2) return;
+      seenIds.add(route.tripId);
+
+      const routeKey = buildRouteKey(route.stops);
+      const geom =
+        sim.routeGeometries.get(route.tripId) ??
+        sim.routeGeometries.get(routeKey) ??
+        getCachedRouteGeometry(routeKey) ??
+        buildFallbackRouteGeometry(routeKey, route.stops);
+
+      if (geom.coordinates.length >= 2) {
+        list.push({
+          tripId: route.tripId,
+          routeCode: route.routeCode,
+          routeName: route.routeName,
+          coordinates: geom.coordinates,
+        });
+      }
+    };
+
+    for (const route of sim.snapshot.routes) {
+      appendRoute(route);
+    }
+    if (selectedPreviewRoute) {
+      appendRoute(selectedPreviewRoute);
+    }
+
+    return list;
+  }, [sim.snapshot.routes, selectedPreviewRoute, sim.routeGeometries]);
+
+  // Build deduplicated stop markers, annotating stopOrder on the currently selected route
+  const mapStops = useMemo<MapStopRenderItem[]>(() => {
+    const byKey = new Map<string, MapStopRenderItem>();
+    const selectedStopKey = selectedStop
+      ? normalizePlannerStopId(selectedStop.locationId, selectedStop.name)
+      : null;
+
+    const addStop = (stop: CanonicalStop) => {
+      const key = normalizePlannerStopId(stop.locationId, stop.name);
+      if (!key || byKey.has(key)) return;
+      byKey.set(key, {
+        locationId: key,
+        name: stop.name,
+        kind: stop.kind,
+        lat: stop.lat,
+        lng: stop.lng,
+        stopOrder: null,
+        isSelected: selectedStopKey !== null && selectedStopKey === key,
+        isOnSelectedRoute: false,
+      });
+    };
+
+    if (sim.dataSourceMode === "MOCK") {
+      for (const stop of THUDUC_STOPS) {
+        addStop(stop);
+      }
+    }
+
+    for (const route of sim.snapshot.routes) {
+      for (const stop of route.stops) {
+        addStop(stop);
+      }
+    }
+
+    const activeSelectedRoute =
+      (selectedTripId
+        ? sim.snapshot.routes.find((r) => r.tripId === selectedTripId)
+        : null) ?? selectedPreviewRoute;
+
+    if (activeSelectedRoute) {
+      for (const stop of activeSelectedRoute.stops) {
+        const key = normalizePlannerStopId(stop.locationId, stop.name);
+        if (!key) continue;
+        byKey.set(key, {
+          locationId: key,
+          name: stop.name,
+          kind: stop.kind,
+          lat: stop.lat,
+          lng: stop.lng,
+          stopOrder: stop.stopOrder,
+          isSelected: selectedStopKey !== null && selectedStopKey === key,
+          isOnSelectedRoute: true,
+        });
+      }
+    }
+
+    return Array.from(byKey.values());
+  }, [
+    sim.dataSourceMode,
+    sim.snapshot.routes,
+    selectedTripId,
+    selectedPreviewRoute,
+    selectedStop,
+  ]);
+
+  const paddingLayout = useMemo<MapPaddingLayout>(
+    () => ({
+      sidebarOpen,
+      dockExpanded,
+      isMobile,
+    }),
+    [sidebarOpen, dockExpanded, isMobile],
+  );
+
+  const handleSelectRoute = useCallback((tripId: string | null) => {
+    setSelectedTripId(tripId);
+    setSelectedStop(null);
+    if (tripId) {
+      setFitSelectedTrigger((count) => count + 1);
+    } else {
+      setSelectedBusTripId(null);
+    }
+  }, []);
+
+  const handleSelectVehicleOnMap = useCallback((tripId: string | null) => {
+    setSelectedBusTripId(tripId);
+    if (tripId) {
+      setSelectedTripId(tripId);
+      setSelectedStop(null);
+    }
+  }, []);
+
+  const handleFocusVehicleFromDock = useCallback((tripId: string) => {
+    setSelectedTripId(tripId);
+    setSelectedBusTripId(tripId);
+    setSelectedStop(null);
+    setFitSelectedTrigger((count) => count + 1);
+  }, []);
+
+  const handleToggleFollow = useCallback((tripId: string) => {
+    setFollowedTripId((prev) => {
+      const next = prev === tripId ? null : tripId;
+      if (next) {
+        setSelectedTripId(next);
+      }
+      return next;
+    });
+  }, []);
+
+  const handleSelectStop = useCallback(
+    (stop: Pick<CanonicalStop, "locationId" | "name" | "kind" | "lat" | "lng">) => {
+      setSelectedBusTripId(null);
+      setSelectedStop({
+        locationId: normalizePlannerStopId(stop.locationId, stop.name),
+        name: stop.name,
+        kind: stop.kind,
+        lat: stop.lat,
+        lng: stop.lng,
+      });
+    },
+    [],
+  );
+
+  const handlePlanFromStop = useCallback((stop: CanonicalStop) => {
+    setOriginLocationId(normalizePlannerStopId(stop.locationId, stop.name));
+    setSidebarTab("planner");
+    setSidebarOpen(true);
+    setSelectedStop(null);
+  }, []);
+
+  const handlePlanToStop = useCallback((stop: CanonicalStop) => {
+    setDestinationLocationId(normalizePlannerStopId(stop.locationId, stop.name));
+    setSidebarTab("planner");
+    setSidebarOpen(true);
+    setSelectedStop(null);
+  }, []);
+
+  const handleBackgroundClick = useCallback(() => {
+    setSelectedStop(null);
+    setSelectedBusTripId(null);
+  }, []);
+
+  const handleModePillClick = useCallback(() => {
+    setDockExpanded(true);
+    setDockTab("telemetry");
+  }, []);
+
+  const handleSidebarOpenChange = useCallback(
+    (nextOpen: boolean) => {
+      setSidebarOpen(nextOpen);
+      if (nextOpen && isMobile) {
+        setDockExpanded(false);
+      }
+    },
+    [isMobile],
+  );
+
+  const handleDockExpandedChange = useCallback(
+    (nextExpanded: boolean) => {
+      setDockExpanded(nextExpanded);
+      if (nextExpanded && isMobile) {
+        setSidebarOpen(false);
+      }
+    },
+    [isMobile],
+  );
+
   return (
-    <main className="flex min-h-[100dvh] flex-col justify-between bg-canvas px-6 py-8 text-fpt-navy">
-      <header className="flex items-center justify-between border-b border-whisper-border pb-4">
-        <div className="flex items-center gap-3">
-          <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-fpt-orange text-white">
-            <Bus className="h-5 w-5" strokeWidth={1.75} aria-hidden="true" />
-          </span>
-          <div>
-            <h1 className="text-lg font-bold leading-tight">GPS-Bus Thủ Đức</h1>
-            <p className="text-sm text-muted-slate">
-              Bản đồ tuyến F-BUS và trung tâm mô phỏng tín hiệu định vị
-            </p>
-          </div>
-        </div>
-        <span className="liquid-glass inline-flex min-h-[44px] items-center rounded-full px-4 font-mono text-xs font-semibold tabular-nums text-fpt-navy">
-          {THUDUC_STOPS.length} TRẠM / {MOCK_ACTIVE_TRIPS.length} TUYẾN
-        </span>
-      </header>
+    <main className="gps-bus-workspace relative h-[100dvh] w-full overflow-hidden">
+      <MapCanvas
+        theme={theme}
+        showNavigationControl
+        controlPosition="top-right"
+        onBackgroundClick={handleBackgroundClick}
+      >
+        <HotspotLayer isRushHour={sim.snapshot.isRushHour} />
 
-      <section className="mx-auto my-8 w-full max-w-2xl rounded-2xl border border-whisper-border bg-surface p-6 shadow-[0_12px_32px_-12px_rgba(15,23,42,0.16)]">
-        <h2 className="text-base font-bold">Nền tảng dữ liệu tuyến TP. Thủ Đức</h2>
-        <p className="mt-1 max-w-[65ch] text-sm leading-relaxed text-muted-slate">
-          Hệ thống đã nạp sẵn danh mục trạm chuẩn và lộ trình bám đường thực tế cho các tuyến mô phỏng.
-        </p>
+        <RoutePolylineLayer
+          routes={mapRoutes}
+          selectedTripId={selectedTripId}
+          paddingLayout={paddingLayout}
+          fitSelectedTrigger={fitSelectedTrigger}
+          onSelectRoute={handleSelectRoute}
+        />
 
-        <ul className="mt-4 divide-y divide-whisper-border border-t border-whisper-border">
-          {MOCK_ACTIVE_TRIPS.map((trip) => (
-            <li key={trip.tripId} className="flex items-center justify-between gap-4 py-3">
-              <div className="min-w-0">
-                <div className="flex items-center gap-2">
-                  <span className="rounded-md bg-fpt-orange-tint px-2 py-0.5 font-mono text-xs font-semibold tabular-nums text-fpt-orange">
-                    {trip.routeCode}
-                  </span>
-                  <span className="truncate text-sm font-semibold">{trip.routeName}</span>
-                </div>
-                <p className="mt-1 flex items-center gap-1.5 text-xs text-caption-slate">
-                  <MapPin className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} aria-hidden="true" />
-                  <span className="truncate">
-                    {trip.stops.map((stop) => stop.name).join(" → ")}
-                  </span>
-                </p>
-              </div>
-              <span className="shrink-0 font-mono text-xs font-medium tabular-nums text-muted-slate">
-                Xe {trip.vehicleCode}
-              </span>
-            </li>
-          ))}
-        </ul>
-      </section>
+        <StopLayer stops={mapStops} onSelectStop={handleSelectStop} />
 
-      <footer className="border-t border-whisper-border pt-4 text-xs text-caption-slate">
-        F-BUS Telemetry Companion · TP. Thủ Đức (UTC+7)
-      </footer>
+        <BusMarkerLayer
+          vehicles={sim.snapshot.vehicles}
+          selectedTripId={selectedBusTripId}
+          followedTripId={followedTripId}
+          onSelectVehicle={handleSelectVehicleOnMap}
+          onToggleFollow={handleToggleFollow}
+          onCancelFollow={() => setFollowedTripId(null)}
+          onRefuelVehicle={sim.refuelFull}
+          showPopupOnClick
+        />
+
+        <StopEtaPopup
+          stop={selectedStop}
+          routes={sim.snapshot.routes}
+          vehicles={sim.snapshot.vehicles}
+          routeGeometries={sim.routeGeometries}
+          tripAvgSpeedKmhById={sim.tripAvgSpeedKmhById}
+          simulatedEpochMs={simulatedEpochMs}
+          onClose={() => setSelectedStop(null)}
+          onPlanFromStop={handlePlanFromStop}
+          onPlanToStop={handlePlanToStop}
+          onSelectVehicle={handleFocusVehicleFromDock}
+        />
+      </MapCanvas>
+
+      <SimulatedClockBar
+        simulatedEpochMs={simulatedEpochMs}
+        timeScale={sim.timeScale}
+        dataSourceMode={sim.dataSourceMode}
+        pausedByAuthBreaker={sim.schedulerStatus.pausedByAuthBreaker}
+        theme={theme}
+        sidebarOpen={sidebarOpen}
+        onTimeScaleChange={sim.setTimeScale}
+        onToggleTheme={() => setTheme((prev) => (prev === "light" ? "dark" : "light"))}
+        onToggleSidebar={() => handleSidebarOpenChange(!sidebarOpen)}
+        onModePillClick={handleModePillClick}
+      />
+
+      <TransitSidebar
+        routes={sim.snapshot.routes}
+        plannerRoutes={sim.plannerRoutes}
+        vehicles={sim.snapshot.vehicles}
+        routeGeometries={sim.routeGeometries}
+        tripAvgSpeedKmhById={sim.tripAvgSpeedKmhById}
+        simulatedEpochMs={simulatedEpochMs}
+        selectedTripId={selectedTripId}
+        selectedStopLocationId={selectedStop?.locationId ?? null}
+        followedTripId={followedTripId}
+        isLoading={sim.isLoadingLive && sim.snapshot.routes.length === 0}
+        theme={theme}
+        isOpen={sidebarOpen}
+        onOpenChange={handleSidebarOpenChange}
+        activeTab={sidebarTab}
+        onTabChange={setSidebarTab}
+        originLocationId={originLocationId}
+        destinationLocationId={destinationLocationId}
+        onOriginChange={setOriginLocationId}
+        onDestinationChange={setDestinationLocationId}
+        onSelectRoute={handleSelectRoute}
+        onSelectStop={handleSelectStop}
+        onToggleFollow={handleToggleFollow}
+      />
+
+      <SimulatorDock
+        expanded={dockExpanded}
+        onExpandedChange={handleDockExpandedChange}
+        activeTab={dockTab}
+        onActiveTabChange={setDockTab}
+        vehicles={sim.snapshot.vehicles}
+        dataSourceMode={sim.dataSourceMode}
+        autoLoop={sim.autoLoop}
+        isLoadingLive={sim.isLoadingLive}
+        liveError={sim.liveError}
+        liveFetchedAtIso={sim.liveFetchedAtIso}
+        thuDucTripCount={sim.thuDucTripIds.length}
+        liveTripsByVehicleCode={sim.liveTripsByVehicleCode}
+        telemetryLogs={sim.telemetryLogs}
+        schedulerStatus={sim.schedulerStatus}
+        fbusBaseUrl={sim.fbusBaseUrl}
+        telemetryKey={sim.telemetryKey}
+        activeWriterConflict={sim.activeWriterConflict}
+        selectedTripId={selectedTripId}
+        followedTripId={followedTripId}
+        onStartAll={sim.startAll}
+        onStartThuDucCluster={sim.startThuDucCluster}
+        onPauseAll={sim.pauseAll}
+        onRestartAll={sim.restartAll}
+        onJumpRushHour={sim.jumpToRushHour}
+        onAutoLoopChange={sim.setAutoLoop}
+        onModeChange={sim.setDataSourceMode}
+        onStartVehicle={sim.startVehicle}
+        onPauseVehicle={sim.pauseVehicle}
+        onRestartVehicle={sim.restartVehicle}
+        onToggleTrafficJam={sim.toggleTrafficJam}
+        onTriggerLowFuel={sim.triggerLowFuel}
+        onRefuelFull={sim.refuelFull}
+        onFocusVehicle={handleFocusVehicleFromDock}
+        onToggleFollow={handleToggleFollow}
+        onSelectScheduledTrip={sim.selectVehicleTrip}
+        onUpdateCredentials={sim.updateCredentials}
+        onRefreshLiveTrips={sim.refreshLiveTrips}
+        onResumeFromAuthBreaker={sim.resumeFromAuthBreaker}
+        onTakeOverWriter={sim.takeOverWriter}
+      />
     </main>
   );
 }

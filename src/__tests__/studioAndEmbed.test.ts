@@ -1,0 +1,175 @@
+import { describe, expect, it } from "vitest";
+import {
+  buildEmbedTelemetryMessage,
+  EMBED_POSTMESSAGE_SOURCE,
+  EMBED_POSTMESSAGE_TYPE,
+  filterEmbedVehicles,
+} from "@/lib/embedProtocol";
+import { MOCK_ACTIVE_TRIPS, THUDUC_STOPS_BY_ID } from "@/data/thuduc-stops";
+import {
+  getThuDucTripIds,
+  groupTripsByVehicleCode,
+  resolveSelectedLiveTrips,
+} from "@/hooks/useSimulationController";
+import type { ActiveTrip, VehicleSimState } from "@/types/telemetry";
+
+function makeVehicle(overrides: Partial<VehicleSimState> = {}): VehicleSimState {
+  return {
+    tripId: "trip-uuid-1",
+    vehicleCode: "01",
+    routeCode: "FB-01-IN",
+    routeName: "KTX Khu B – FPTU",
+    lat: 10.845,
+    lng: 106.825,
+    speedKmh: 42.0,
+    fuelLevelPct: 88.5,
+    currentStopOrder: 2,
+    headingDeg: 270,
+    nextStopName: "FPTU Campus (Khu CNC)",
+    status: "RUNNING",
+    remainingDwellSec: 0,
+    progressKm: 2.4,
+    totalDistanceKm: 8.5,
+    manualTrafficJam: false,
+    inRushHourHotspotId: null,
+    lowFuelWarning: false,
+    etaToNextStopSec: 195,
+    updatedAtMs: 1_764_746_102_000,
+    ...overrides,
+  };
+}
+
+function makeTrip(overrides: Partial<ActiveTrip> = {}): ActiveTrip {
+  const vgp = THUDUC_STOPS_BY_ID["LOC-VGP"];
+  const fptu = THUDUC_STOPS_BY_ID["LOC-FPTU"];
+  return {
+    tripId: "live-trip-1",
+    routeCode: "FB-02-IN",
+    routeName: "Vinhomes – FPTU",
+    vehicleCode: "01",
+    avgSpeedKmh: 38,
+    fuelCostPerKm: 3200,
+    fuelLevelPct: 92,
+    departureTime: "2026-12-03T01:00:00.000Z",
+    stops: [
+      { ...vgp, stopOrder: 1, distanceFromStartKm: 0 },
+      { ...fptu, stopOrder: 2, distanceFromStartKm: 5.2 },
+    ],
+    ...overrides,
+  };
+}
+
+describe("Studio LIVE trip selection & Thu Duc cluster helpers", () => {
+  it("resolves live trip overrides per vehicleCode while falling back safely on stale IDs", () => {
+    const trip1a = makeTrip({ tripId: "t-01-a", vehicleCode: "01", routeCode: "FB-01-IN" });
+    const trip1b = makeTrip({ tripId: "t-01-b", vehicleCode: "01", routeCode: "FB-01-OUT" });
+    const trip2a = makeTrip({ tripId: "t-02-a", vehicleCode: "02", routeCode: "FB-02-IN" });
+
+    const primary = [trip1a, trip2a];
+    const all = [trip1a, trip1b, trip2a];
+
+    const overridden = resolveSelectedLiveTrips(primary, all, {
+      "01": "t-01-b",
+      "02": "missing-trip-id",
+    });
+    expect(overridden.map((t) => t.tripId)).toEqual(["t-01-b", "t-02-a"]);
+
+    // Reject cross-vehicle mismatch override
+    const crossMismatch = resolveSelectedLiveTrips(primary, all, {
+      "01": "t-02-a",
+    });
+    expect(crossMismatch.map((t) => t.tripId)).toEqual(["t-01-a", "t-02-a"]);
+  });
+
+  it("groups all scheduled trips by vehicleCode", () => {
+    const grouped = groupTripsByVehicleCode([
+      makeTrip({ tripId: "a", vehicleCode: "01" }),
+      makeTrip({ tripId: "b", vehicleCode: "01" }),
+      makeTrip({ tripId: "c", vehicleCode: "02" }),
+    ]);
+
+    expect(grouped["01"]?.map((t) => t.tripId)).toEqual(["a", "b"]);
+    expect(grouped["02"]?.map((t) => t.tripId)).toEqual(["c"]);
+  });
+
+  it("identifies only Thu Duc cluster routes for Chạy cụm Thủ Đức", () => {
+    const routes = [
+      ...MOCK_ACTIVE_TRIPS,
+      makeTrip({ tripId: "fb-01", routeCode: "FB-01-IN" }),
+      makeTrip({ tripId: "fb-01e", routeCode: "FB-01E-IN" }),
+      makeTrip({ tripId: "fb-04", routeCode: "FB-04-OUT" }),
+      makeTrip({ tripId: "fb-05", routeCode: "FB-05-IN" }),
+      makeTrip({ tripId: "fb-09", routeCode: "FB-09-OUT" }),
+    ];
+
+    expect(getThuDucTripIds(routes)).toEqual([
+      "mock-trip-td-01",
+      "mock-trip-td-02",
+      "mock-trip-td-03",
+      "fb-01",
+      "fb-01e",
+      "fb-04",
+    ]);
+  });
+});
+
+describe("/embed filtering & postMessage bridge schema (Phần C.2)", () => {
+  const fleet = [
+    makeVehicle({ tripId: "uuid-1", vehicleCode: "01" }),
+    makeVehicle({ tripId: "uuid-2", vehicleCode: "02" }),
+    makeVehicle({ tripId: "uuid-3", vehicleCode: "Xe-03" }),
+  ];
+
+  it("filters vehicles by tripId, vehicleCode (case-insensitive), or both", () => {
+    expect(filterEmbedVehicles(fleet, {}).map((v) => v.tripId)).toEqual([
+      "uuid-1",
+      "uuid-2",
+      "uuid-3",
+    ]);
+    expect(filterEmbedVehicles(fleet, { tripId: "uuid-2" }).map((v) => v.vehicleCode)).toEqual([
+      "02",
+    ]);
+    expect(
+      filterEmbedVehicles(fleet, { vehicleCode: " xe-03 " }).map((v) => v.tripId),
+    ).toEqual(["uuid-3"]);
+    expect(
+      filterEmbedVehicles(fleet, { tripId: "uuid-1", vehicleCode: "02" }),
+    ).toEqual([]);
+  });
+
+  it("serializes GPS_BUS_TELEMETRY_UPDATE matching docs/ba/03-spec.md Phần C.2 exactly", () => {
+    const v = makeVehicle({
+      tripId: "uuid-1",
+      vehicleCode: "01",
+      lat: 10.845,
+      lng: 106.825,
+      speedKmh: 42.0,
+      fuelLevelPct: 88.5,
+      currentStopOrder: 2,
+      headingDeg: 270,
+      etaToNextStopSec: 195,
+    });
+
+    const msg = buildEmbedTelemetryMessage([v], "2026-12-03T07:15:02.000Z");
+
+    expect(msg).toEqual({
+      source: EMBED_POSTMESSAGE_SOURCE,
+      type: EMBED_POSTMESSAGE_TYPE,
+      timestamp: "2026-12-03T07:15:02.000Z",
+      vehicles: [
+        {
+          tripId: "uuid-1",
+          vehicleCode: "01",
+          lat: 10.845,
+          lng: 106.825,
+          speedKmh: 42.0,
+          fuelLevelPct: 88.5,
+          currentStopOrder: 2,
+          headingDeg: 270,
+          etaToNextStopSec: 195,
+        },
+      ],
+    });
+    expect(Object.keys(msg.vehicles[0])).toHaveLength(9);
+  });
+});

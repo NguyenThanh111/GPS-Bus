@@ -1,0 +1,218 @@
+"use client";
+
+import {
+  AlertTriangle,
+  Bus,
+  Clock,
+  Moon,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Radio,
+  Sun,
+} from "lucide-react";
+import type { MapTheme } from "@/components/map/MapCanvas";
+import { Badge } from "@/components/ui/Badge";
+import { Button } from "@/components/ui/Button";
+import { GlassPanel } from "@/components/ui/GlassPanel";
+import { getRushHourLabelVi, getRushHourPeriod } from "@/engine/rushHour";
+import { formatUtc7Time } from "@/lib/timezone";
+import type { DataSourceMode, TimeScale } from "@/types/simulator";
+
+export interface SimulatedClockBarProps {
+  simulatedEpochMs: number;
+  timeScale: TimeScale;
+  dataSourceMode: DataSourceMode;
+  pausedByAuthBreaker?: boolean;
+  theme: MapTheme;
+  sidebarOpen: boolean;
+  onTimeScaleChange: (scale: TimeScale) => void;
+  onToggleTheme: () => void;
+  onToggleSidebar: () => void;
+  onModePillClick?: () => void;
+}
+
+const TIME_SCALES: readonly TimeScale[] = [1, 5, 10];
+
+export function SimulatedClockBar({
+  simulatedEpochMs,
+  timeScale,
+  dataSourceMode,
+  pausedByAuthBreaker = false,
+  theme,
+  sidebarOpen,
+  onTimeScaleChange,
+  onToggleTheme,
+  onToggleSidebar,
+  onModePillClick,
+}: SimulatedClockBarProps) {
+  const dark = theme === "dark";
+  const rushPeriod = getRushHourPeriod(simulatedEpochMs);
+  const rushActive = rushPeriod !== "NONE";
+  const formattedClock = formatUtc7Time(simulatedEpochMs, true);
+
+  return (
+    <header className="pointer-events-none fixed inset-x-3 top-3 z-30 flex justify-center">
+      <GlassPanel
+        dark={dark}
+        className="pointer-events-auto flex w-full max-w-[1440px] flex-wrap items-center justify-between gap-2 px-2.5 py-1.5"
+      >
+        {/* Left: Sidebar toggle + App mark */}
+        <div className="flex min-w-0 items-center gap-2">
+          <Button
+            variant="ghost"
+            size="icon"
+            dark={dark}
+            onClick={onToggleSidebar}
+            aria-label={sidebarOpen ? "Thu gọn bảng tra cứu tuyến" : "Mở bảng tra cứu tuyến"}
+            title={sidebarOpen ? "Thu gọn bảng tra cứu tuyến" : "Mở bảng tra cứu tuyến"}
+          >
+            {sidebarOpen ? (
+              <PanelLeftClose className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
+            ) : (
+              <PanelLeftOpen className="h-4 w-4 text-fpt-orange" strokeWidth={1.75} aria-hidden="true" />
+            )}
+          </Button>
+
+          <div className="flex min-w-0 items-center gap-2">
+            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-fpt-orange text-white">
+              <Bus className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
+            </span>
+            <div className="min-w-0">
+              <p className="truncate font-display text-sm font-bold leading-tight">
+                GPS-Bus
+              </p>
+              <p
+                className={`hidden truncate text-[11px] leading-tight sm:block ${
+                  dark ? "text-slate-400" : "text-caption-slate"
+                }`}
+              >
+                F-BUS Thủ Đức
+              </p>
+            </div>
+          </div>
+        </div>
+
+        {/* Center: UTC+7 Simulated Clock + Rush-Hour Status */}
+        <div className="flex flex-wrap items-center gap-2">
+          <div
+            className={`inline-flex min-h-[44px] items-center gap-2 rounded-xl border px-3 ${
+              dark
+                ? "border-glass-border bg-slate-900/60 text-slate-50"
+                : "border-whisper-border bg-surface/90 text-fpt-navy"
+            }`}
+          >
+            <Clock
+              className={`h-4 w-4 shrink-0 ${
+                rushActive ? "text-status-critical" : "text-fpt-orange"
+              }`}
+              strokeWidth={1.75}
+              aria-hidden="true"
+            />
+            <span className="font-mono text-sm font-semibold tabular-nums">
+              {formattedClock}
+            </span>
+            <span
+              className={`hidden font-mono text-[11px] tabular-nums sm:inline ${
+                dark ? "text-slate-400" : "text-caption-slate"
+              }`}
+            >
+              UTC+7
+            </span>
+          </div>
+
+          <Badge
+            variant={rushActive ? "critical" : "neutral"}
+            dark={dark}
+            className="min-h-[32px] px-2.5"
+          >
+            {rushActive ? (
+              <AlertTriangle className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
+            ) : null}
+            <span>{getRushHourLabelVi(rushPeriod)}</span>
+          </Badge>
+        </div>
+
+        {/* Right: 1x/5x/10x selector, Mock/Live indicator, Light/Dark toggle */}
+        <div className="flex items-center gap-1.5">
+          <div
+            role="group"
+            aria-label="Tốc độ tua mô phỏng"
+            className={`inline-flex items-center rounded-xl border p-0.5 ${
+              dark
+                ? "border-glass-border bg-slate-900/60"
+                : "border-whisper-border bg-slate-100/80"
+            }`}
+          >
+            {TIME_SCALES.map((scale) => {
+              const active = timeScale === scale;
+              return (
+                <button
+                  key={scale}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => onTimeScaleChange(scale)}
+                  className={`min-h-[44px] min-w-[44px] cursor-pointer rounded-lg px-2 font-mono text-xs font-semibold tabular-nums transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-fpt-orange ${
+                    active
+                      ? "bg-fpt-orange text-white"
+                      : dark
+                        ? "text-slate-300 hover:bg-slate-800/80 hover:text-slate-50"
+                        : "text-muted-slate hover:bg-surface hover:text-fpt-navy"
+                  }`}
+                >
+                  {scale}x
+                </button>
+              );
+            })}
+          </div>
+
+          <button
+            type="button"
+            onClick={onModePillClick}
+            aria-label={`Nguồn dữ liệu hiện tại: ${
+              dataSourceMode === "LIVE" ? "Live F-BUS API" : "Mock Thủ Đức"
+            }`}
+            className={`inline-flex min-h-[44px] cursor-pointer items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fpt-orange ${
+              dataSourceMode === "LIVE"
+                ? pausedByAuthBreaker
+                  ? "border-[#dc2626]/35 bg-[#dc2626]/15 text-status-critical"
+                  : dark
+                    ? "border-[#16a34a]/40 bg-[#16a34a]/20 text-[#4ade80]"
+                    : "border-[#16a34a]/30 bg-[#16a34a]/12 text-[#16a34a]"
+                : dark
+                  ? "border-glass-border bg-slate-800/75 text-slate-200 hover:bg-slate-800"
+                  : "border-whisper-border bg-surface text-fpt-navy hover:bg-slate-100"
+            }`}
+          >
+            <span
+              aria-hidden="true"
+              className={`h-2 w-2 rounded-full ${
+                dataSourceMode === "LIVE"
+                  ? pausedByAuthBreaker
+                    ? "bg-status-critical"
+                    : "gps-bus-live-pulse bg-status-live"
+                  : "bg-fpt-orange"
+              }`}
+            />
+            <Radio className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
+            <span>{dataSourceMode === "LIVE" ? "Live" : "Mock"}</span>
+          </button>
+
+          <Button
+            variant="ghost"
+            size="icon"
+            dark={dark}
+            onClick={onToggleTheme}
+            aria-label={dark ? "Chuyển sang giao diện Sáng" : "Chuyển sang chế độ Dark Radar"}
+            title={dark ? "Giao diện Sáng" : "Dark Radar"}
+          >
+            {dark ? (
+              <Sun className="h-4 w-4 text-fpt-orange" strokeWidth={1.75} aria-hidden="true" />
+            ) : (
+              <Moon className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
+            )}
+          </Button>
+        </div>
+      </GlassPanel>
+    </header>
+  );
+}
