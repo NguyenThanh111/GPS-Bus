@@ -64,6 +64,138 @@
     border: 1px solid var(--color-glass-border);
     box-shadow: 0 12px 32px -12px rgba(15, 23, 42, 0.28);
   }
+
+  /* GPU-only skeleton shimmer (opacity + transform only, no circular spinners) */
+  .gps-bus-skeleton {
+    position: relative;
+    overflow: hidden;
+    background-color: rgba(15, 23, 42, 0.08);
+  }
+
+  .gps-bus-skeleton::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    transform: translateX(-100%);
+    background: linear-gradient(
+      90deg,
+      transparent 0%,
+      rgba(255, 255, 255, 0.55) 50%,
+      transparent 100%
+    );
+    animation: gps-bus-shimmer 1.4s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+  }
+
+  .gps-bus-skeleton-dark {
+    background-color: rgba(248, 250, 252, 0.1);
+  }
+
+  .gps-bus-skeleton-dark::after {
+    background: linear-gradient(
+      90deg,
+      transparent 0%,
+      rgba(248, 250, 252, 0.14) 50%,
+      transparent 100%
+    );
+  }
+
+  .gps-bus-live-pulse {
+    animation: gps-bus-pulse-opacity 2s ease-in-out infinite;
+  }
+
+  /* MapLibre custom popup container reset so React popup cards control framing & theme */
+  .gps-bus-map-popup .maplibregl-popup-content {
+    padding: 0;
+    background: transparent;
+    border-radius: 1rem;
+    box-shadow: none;
+  }
+
+  .gps-bus-map-popup.maplibregl-popup-anchor-top .maplibregl-popup-tip,
+  .gps-bus-map-popup.maplibregl-popup-anchor-top-left .maplibregl-popup-tip,
+  .gps-bus-map-popup.maplibregl-popup-anchor-top-right .maplibregl-popup-tip {
+    border-bottom-color: #ffffff;
+  }
+
+  .gps-bus-map-popup.maplibregl-popup-anchor-bottom .maplibregl-popup-tip,
+  .gps-bus-map-popup.maplibregl-popup-anchor-bottom-left .maplibregl-popup-tip,
+  .gps-bus-map-popup.maplibregl-popup-anchor-bottom-right .maplibregl-popup-tip {
+    border-top-color: #ffffff;
+  }
+
+  .gps-bus-map-popup.maplibregl-popup-anchor-left .maplibregl-popup-tip {
+    border-right-color: #ffffff;
+  }
+
+  .gps-bus-map-popup.maplibregl-popup-anchor-right .maplibregl-popup-tip {
+    border-left-color: #ffffff;
+  }
+
+  .gps-bus-map-popup-dark.maplibregl-popup-anchor-top .maplibregl-popup-tip,
+  .gps-bus-map-popup-dark.maplibregl-popup-anchor-top-left .maplibregl-popup-tip,
+  .gps-bus-map-popup-dark.maplibregl-popup-anchor-top-right .maplibregl-popup-tip {
+    border-bottom-color: #0f172a;
+  }
+
+  .gps-bus-map-popup-dark.maplibregl-popup-anchor-bottom .maplibregl-popup-tip,
+  .gps-bus-map-popup-dark.maplibregl-popup-anchor-bottom-left .maplibregl-popup-tip,
+  .gps-bus-map-popup-dark.maplibregl-popup-anchor-bottom-right .maplibregl-popup-tip {
+    border-top-color: #0f172a;
+  }
+
+  .gps-bus-map-popup-dark.maplibregl-popup-anchor-left .maplibregl-popup-tip {
+    border-right-color: #0f172a;
+  }
+
+  .gps-bus-map-popup-dark.maplibregl-popup-anchor-right .maplibregl-popup-tip {
+    border-left-color: #0f172a;
+  }
+
+  /* Ensure MapLibre controls stay crisp in light/dark modes under Tailwind v4 */
+  .maplibregl-ctrl-group {
+    border-radius: 0.75rem;
+    border: 1px solid var(--color-whisper-border);
+    box-shadow: 0 12px 32px -12px rgba(15, 23, 42, 0.16);
+    overflow: hidden;
+  }
+
+  .maplibregl-ctrl-group button {
+    width: 44px;
+    height: 44px;
+  }
+
+  .gps-bus-map-dark .maplibregl-ctrl-group {
+    background-color: rgba(15, 23, 42, 0.88);
+    border-color: var(--color-glass-border);
+  }
+
+  .gps-bus-map-dark .maplibregl-ctrl-group button {
+    color: #f8fafc;
+  }
+
+  .gps-bus-map-dark .maplibregl-ctrl-group button + button {
+    border-top-color: var(--color-glass-border);
+  }
+
+  .gps-bus-map-dark .maplibregl-ctrl-icon {
+    filter: invert(1) brightness(1.1);
+  }
+}
+
+@keyframes gps-bus-shimmer {
+  100% {
+    transform: translateX(100%);
+  }
+}
+
+@keyframes gps-bus-pulse-opacity {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

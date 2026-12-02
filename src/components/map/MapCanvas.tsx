@@ -1,0 +1,229 @@
+"use client";
+
+import * as maplibregl from "maplibre-gl";
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+
+export type MapTheme = "light" | "dark";
+
+// Keyless OpenFreeMap vector styles ("positron" light & "dark" radar)
+export const MAP_STYLES: Readonly<Record<MapTheme, string>> = {
+  light: "https://tiles.openfreemap.org/styles/positron",
+  dark: "https://tiles.openfreemap.org/styles/dark",
+};
+
+export const THUDUC_MAP_CENTER: readonly [number, number] = [106.8035, 10.8555];
+export const DEFAULT_MAP_ZOOM = 12.6;
+
+export interface MapPaddingLayout {
+  sidebarOpen: boolean;
+  dockExpanded: boolean;
+  isMobile: boolean;
+}
+
+export function computeMapFitBoundsPadding(
+  layout: MapPaddingLayout,
+): maplibregl.PaddingOptions {
+  if (layout.isMobile) {
+    return {
+      top: 72,
+      right: 24,
+      bottom: layout.dockExpanded ? 240 : 104,
+      left: 24,
+    };
+  }
+
+  return {
+    top: 84,
+    right: 48,
+    bottom: layout.dockExpanded ? 260 : 88,
+    left: layout.sidebarOpen ? 392 : 48,
+  };
+}
+
+export interface MapContextValue {
+  map: maplibregl.Map | null;
+  styleVersion: number;
+  styleReady: boolean;
+  theme: MapTheme;
+}
+
+const MapContext = createContext<MapContextValue | null>(null);
+
+export function useMapContext(): MapContextValue {
+  const ctx = useContext(MapContext);
+  if (!ctx) {
+    throw new Error("useMapContext must be used inside <MapCanvas>");
+  }
+  return ctx;
+}
+
+export interface MapCanvasProps {
+  theme?: MapTheme;
+  initialCenter?: readonly [number, number];
+  initialZoom?: number;
+  showNavigationControl?: boolean;
+  controlPosition?: maplibregl.ControlPosition;
+  className?: string;
+  onMapReady?: (map: maplibregl.Map) => void;
+  onBackgroundClick?: () => void;
+  children?: ReactNode;
+}
+
+export function MapCanvas({
+  theme = "light",
+  initialCenter = THUDUC_MAP_CENTER,
+  initialZoom = DEFAULT_MAP_ZOOM,
+  showNavigationControl = true,
+  controlPosition = "top-right",
+  className = "",
+  onMapReady,
+  onBackgroundClick,
+  children,
+}: MapCanvasProps) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const mapRef = useRef<maplibregl.Map | null>(null);
+  const appliedThemeRef = useRef<MapTheme>(theme);
+  const pendingCameraRef = useRef<{
+    center: maplibregl.LngLat;
+    zoom: number;
+    bearing: number;
+    pitch: number;
+  } | null>(null);
+  const onMapReadyRef = useRef(onMapReady);
+  onMapReadyRef.current = onMapReady;
+  const onBackgroundClickRef = useRef(onBackgroundClick);
+  onBackgroundClickRef.current = onBackgroundClick;
+
+  const [mapInstance, setMapInstance] = useState<maplibregl.Map | null>(null);
+  const [styleVersion, setStyleVersion] = useState(0);
+  const [styleReady, setStyleReady] = useState(false);
+
+  // Mount MapLibre instance once; style swaps happen via map.setStyle() below
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+
+    const map = new maplibregl.Map({
+      container,
+      style: MAP_STYLES[appliedThemeRef.current],
+      center: [initialCenter[0], initialCenter[1]],
+      zoom: initialZoom,
+      attributionControl: { compact: true },
+    });
+
+    mapRef.current = map;
+
+    if (showNavigationControl) {
+      map.addControl(
+        new maplibregl.NavigationControl({
+          showCompass: true,
+          showZoom: true,
+          visualizePitch: false,
+        }),
+        controlPosition,
+      );
+    }
+
+    const handleStyleLoad = () => {
+      if (pendingCameraRef.current) {
+        const saved = pendingCameraRef.current;
+        pendingCameraRef.current = null;
+        map.jumpTo({
+          center: saved.center,
+          zoom: saved.zoom,
+          bearing: saved.bearing,
+          pitch: saved.pitch,
+        });
+      }
+      setStyleReady(true);
+      setStyleVersion((version) => version + 1);
+    };
+
+    const handleCanvasClick = (event: maplibregl.MapMouseEvent) => {
+      const interactiveLayers = [
+        "gps-bus-stops-circle",
+        "gps-bus-stops-order",
+        "gps-bus-routes-active-core",
+        "gps-bus-routes-secondary",
+      ].filter((layerId) => Boolean(map.getLayer(layerId)));
+
+      if (interactiveLayers.length > 0) {
+        const hit = map.queryRenderedFeatures(event.point, { layers: interactiveLayers });
+        if (hit.length > 0) return;
+      }
+
+      onBackgroundClickRef.current?.();
+    };
+
+    map.on("style.load", handleStyleLoad);
+    map.on("click", handleCanvasClick);
+
+    setMapInstance(map);
+    onMapReadyRef.current?.(map);
+
+    if (map.isStyleLoaded()) {
+      handleStyleLoad();
+    }
+
+    return () => {
+      map.off("style.load", handleStyleLoad);
+      map.off("click", handleCanvasClick);
+      map.remove();
+      mapRef.current = null;
+      setMapInstance(null);
+    };
+    // ponytail: center/zoom/controls are initial mount options; camera updates flow imperatively via map methods
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Switch Light <-> Dark Radar while preserving exact camera center/zoom/bearing/pitch
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || appliedThemeRef.current === theme) return;
+
+    appliedThemeRef.current = theme;
+    setStyleReady(false);
+    pendingCameraRef.current = {
+      center: map.getCenter(),
+      zoom: map.getZoom(),
+      bearing: map.getBearing(),
+      pitch: map.getPitch(),
+    };
+    map.setStyle(MAP_STYLES[theme]);
+  }, [theme]);
+
+  const contextValue = useMemo<MapContextValue>(
+    () => ({
+      map: mapInstance,
+      styleVersion,
+      styleReady,
+      theme,
+    }),
+    [mapInstance, styleVersion, styleReady, theme],
+  );
+
+  return (
+    <MapContext.Provider value={contextValue}>
+      <div
+        className={`relative h-full w-full overflow-hidden ${
+          theme === "dark" ? "gps-bus-map-dark bg-radar-abyss" : "bg-canvas"
+        } ${className}`.trim()}
+      >
+        <div
+          ref={containerRef}
+          className="h-full w-full"
+          aria-label="Bản đồ tuyến xe buýt F-BUS TP. Thủ Đức"
+        />
+        {children}
+      </div>
+    </MapContext.Provider>
+  );
+}
