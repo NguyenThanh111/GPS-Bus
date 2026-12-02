@@ -79,11 +79,24 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       method: "POST",
       headers,
       body: JSON.stringify(validatedPing.payload),
+      redirect: "manual",
       signal: AbortSignal.timeout(PING_TIMEOUT_MS),
       cache: "no-store",
     });
 
     const latencyMs = Math.max(0, Date.now() - startedAtMs);
+    if (upstreamRes.status >= 300 && upstreamRes.status < 400) {
+      return NextResponse.json(
+        {
+          ok: false,
+          upstreamStatus: upstreamRes.status,
+          latencyMs,
+          error: "F-BUS /ping trả về chuyển hướng (redirect) không được phép.",
+        },
+        { status: 502, headers: NO_STORE_HEADERS },
+      );
+    }
+
     // Read text before JSON.parse so 200/202/204 empty responses succeed cleanly
     const rawText = await upstreamRes.text();
     const data = parseOptionalJsonText(rawText);

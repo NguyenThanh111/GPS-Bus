@@ -154,6 +154,24 @@ describe("fleetStore, /api/fleet/state & useFleetEmbedSync", () => {
     expect(timedOutRead.storage).toBe("memory");
     expect(timedOutRead.degraded).toBe(true);
     expect(timedOutRead.snapshot?.writerId).toBe("tab-fallback");
+
+    // 3) Hanging Upstash on writeFleetSnapshot falls back in ONE timeout window without calling redis.set
+    const hangingSetSpy = vi.fn(() => new Promise(() => {}));
+    const hangingWriteRedis: FleetRedisClient = {
+      get: vi.fn(() => new Promise(() => {})),
+      set: hangingSetSpy,
+    };
+    const timedOutWrite = await writeFleetSnapshot(makeSnapshot({ writerId: "tab-fallback" }), {
+      redisClient: hangingWriteRedis,
+      timeoutMs: 25,
+      nowMs: t0 + 3000,
+    });
+    expect(timedOutWrite.ok).toBe(true);
+    if (timedOutWrite.ok) {
+      expect(timedOutWrite.storage).toBe("memory");
+      expect(timedOutWrite.degraded).toBe(true);
+    }
+    expect(hangingSetSpy).not.toHaveBeenCalled();
   });
 
   it("enforces 6s writerId lease arbitration: 409 conflict, renewal, expiry, idle->active upgrade, and forceTakeover", async () => {
@@ -215,7 +233,7 @@ describe("fleetStore, /api/fleet/state & useFleetEmbedSync", () => {
   });
 
   it("serves GET/POST /api/fleet/state with Cache-Control: no-store, 400 validation, and 409 lease conflict", async () => {
-    // Malformed POST -> 400
+    // Malformed POST -> 400 (and invalid ISO timestamps -> 400)
     const badRes = await postFleetStateRoute(
       new NextRequest("http://localhost:3001/api/fleet/state", {
         method: "POST",
@@ -225,6 +243,20 @@ describe("fleetStore, /api/fleet/state & useFleetEmbedSync", () => {
     );
     expect(badRes.status).toBe(400);
     expect(badRes.headers.get("Cache-Control")).toBe("no-store");
+
+    const badDateRes = await postFleetStateRoute(
+      new NextRequest("http://localhost:3001/api/fleet/state", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          snapshot: {
+            ...makeSnapshot({ writerId: "tab-bad-date" }),
+            simulatedTimeIso: "not-a-date",
+          },
+        }),
+      }),
+    );
+    expect(badDateRes.status).toBe(400);
 
     // Valid POST from tab-1 -> 200
     const okRes = await postFleetStateRoute(
@@ -394,22 +426,108 @@ describe("fleetStore, /api/fleet/state & useFleetEmbedSync", () => {
     expect(writerFetch).toHaveBeenCalledTimes(4);
     expect(writer.getState().activeWriterConflict).toBe(true);
 
-    // While in conflict, normal pushes do not hammer server
+    // While in conflict, normal pushes neither hammer server NOR poison same-origin BroadcastChannel
+    const bcCountAtConflict = bcPostSpy.mock.calls.length;
     writerNow += ACTIVE_PUSH_INTERVAL_MS;
     await writer.publishSnapshot(makeSnapshot({ status: "RUNNING" }));
     expect(writerFetch).toHaveBeenCalledTimes(4);
+    expect(bcPostSpy).toHaveBeenCalledTimes(bcCountAtConflict);
 
-    // Explicit takeOverWriter sends forceTakeover: true and clears conflict
+    // Explicit takeOverWriter sends forceTakeover: true, clears conflict, and resumes BroadcastChannel
     nextStatus = 200;
     const tookOver = await writer.takeOverWriter();
     expect(tookOver).toBe(true);
     expect(writer.getState().activeWriterConflict).toBe(false);
     expect(writerFetch).toHaveBeenCalledTimes(5);
+    expect(bcPostSpy).toHaveBeenCalledTimes(bcCountAtConflict + 1);
     const lastBody = JSON.parse(String(writerFetch.mock.calls[4][1]?.body)) as {
       forceTakeover: boolean;
     };
     expect(lastBody.forceTakeover).toBe(true);
 
+    writer.dispose();
+  });
+
+  it("prevents stale HTTP polls from overwriting newer BroadcastChannel frames, aborts hung requests, and lets takeOverWriter supersede an in-flight push", async () => {
+    // 1) Stale HTTP poll must NOT overwrite a newer BroadcastChannel frame
+    let now = 20_000;
+    let resolveSlowPoll!: (res: Response) => void;
+    let readerChannel: BroadcastChannelLike | null = null;
+    const slowPollFetch = vi.fn(
+      () =>
+        new Promise<Response>((resolve) => {
+          resolveSlowPoll = resolve;
+        }),
+    );
+
+    const reader = createFleetSyncController({
+      role: "reader",
+      fetchImpl: slowPollFetch as unknown as typeof fetch,
+      nowMs: () => now,
+      createChannel: () => {
+        readerChannel = { postMessage: vi.fn(), close: vi.fn(), onmessage: null };
+        return readerChannel;
+      },
+    });
+    reader.start();
+
+    // While initial HTTP poll is still pending, a newer BroadcastChannel frame arrives
+    now += 150;
+    readerChannel!.onmessage?.({
+      data: { type: "FLEET_SNAPSHOT", snapshot: makeSnapshot({ writerId: "newer-bc" }) },
+    });
+    expect(reader.getState().snapshot?.writerId).toBe("newer-bc");
+
+    // Malformed BroadcastChannel payload without vehicles/routes is safely ignored
+    readerChannel!.onmessage?.({
+      data: { type: "FLEET_SNAPSHOT", snapshot: { bogus: true } },
+    });
+    expect(reader.getState().snapshot?.writerId).toBe("newer-bc");
+
+    // Slow HTTP poll from t=20000 finally resolves -> must be discarded!
+    resolveSlowPoll(
+      new Response(JSON.stringify({ snapshot: makeSnapshot({ writerId: "stale-http" }) }), {
+        status: 200,
+      }),
+    );
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(reader.getState().snapshot?.writerId).toBe("newer-bc");
+    expect(reader.getState().transport).toBe("broadcast");
+    reader.dispose();
+
+    // 2) Hung push aborts via requestTimeoutMs AND explicit takeOverWriter supersedes an in-flight regular push
+    let abortedFirstPush = false;
+    let pushCall = 0;
+    const writerFetch = vi.fn((_url: string, init?: RequestInit) => {
+      pushCall += 1;
+      if (pushCall === 1) {
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => {
+            abortedFirstPush = true;
+            reject(new DOMException("Aborted", "AbortError"));
+          });
+        });
+      }
+      return Promise.resolve(new Response(JSON.stringify({ ok: true }), { status: 200 }));
+    });
+
+    const writer = createFleetSyncController({
+      role: "writer",
+      writerId: "studio-takeover",
+      requestTimeoutMs: 5000,
+      fetchImpl: writerFetch as unknown as typeof fetch,
+      createChannel: () => null,
+    });
+    writer.start();
+
+    const firstPending = writer.publishSnapshot(makeSnapshot({ status: "RUNNING" }));
+    const takeoverSuccess = await writer.takeOverWriter(makeSnapshot({ status: "RUNNING" }));
+    await firstPending;
+
+    expect(abortedFirstPush).toBe(true);
+    expect(takeoverSuccess).toBe(true);
+    expect(writerFetch).toHaveBeenCalledTimes(2);
     writer.dispose();
   });
 });

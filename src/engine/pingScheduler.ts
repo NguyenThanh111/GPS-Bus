@@ -6,6 +6,8 @@ import type { ActiveTrip, TelemetryPingPayload } from "@/types/telemetry";
 
 export const PING_CADENCE_MS = 2000;
 export const ACTIVE_TRIPS_REFRESH_MS = 30000;
+export const CLIENT_PING_TIMEOUT_MS = 4500;
+export const CLIENT_ACTIVE_TRIPS_TIMEOUT_MS = 7000;
 export const AUTH_CIRCUIT_BREAKER_THRESHOLD = 5;
 export const MAX_TELEMETRY_LOG_ENTRIES = 20;
 
@@ -48,6 +50,8 @@ export interface PingSchedulerOptions {
   activeTripsEndpoint?: string;
   pingCadenceMs?: number;
   activeTripsRefreshMs?: number;
+  pingTimeoutMs?: number;
+  activeTripsTimeoutMs?: number;
   authFailureThreshold?: number;
   maxLogEntries?: number;
   fetchImpl?: typeof fetch;
@@ -69,6 +73,8 @@ export class PingScheduler {
   private readonly activeTripsEndpoint: string;
   private readonly pingCadenceMs: number;
   private readonly activeTripsRefreshMs: number;
+  private readonly pingTimeoutMs: number;
+  private readonly activeTripsTimeoutMs: number;
   private readonly authFailureThreshold: number;
   private readonly maxLogEntries: number;
   private readonly fetchImpl: typeof fetch;
@@ -91,7 +97,9 @@ export class PingScheduler {
   private lastError: string | null = null;
 
   private readonly inFlightByTrip = new Map<string, number>();
+  private readonly pingControllers = new Map<string, AbortController>();
   private activeTripsInFlight = false;
+  private activeTripsController: AbortController | null = null;
   private requestSeq = 0;
   private logSeq = 0;
   private logs: TelemetryPingLogEntry[] = [];
@@ -108,6 +116,8 @@ export class PingScheduler {
     this.activeTripsEndpoint = options.activeTripsEndpoint ?? "/api/fbus/active-trips";
     this.pingCadenceMs = options.pingCadenceMs ?? PING_CADENCE_MS;
     this.activeTripsRefreshMs = options.activeTripsRefreshMs ?? ACTIVE_TRIPS_REFRESH_MS;
+    this.pingTimeoutMs = options.pingTimeoutMs ?? CLIENT_PING_TIMEOUT_MS;
+    this.activeTripsTimeoutMs = options.activeTripsTimeoutMs ?? CLIENT_ACTIVE_TRIPS_TIMEOUT_MS;
     this.authFailureThreshold =
       options.authFailureThreshold ?? AUTH_CIRCUIT_BREAKER_THRESHOLD;
     this.maxLogEntries = options.maxLogEntries ?? MAX_TELEMETRY_LOG_ENTRIES;
@@ -151,6 +161,7 @@ export class PingScheduler {
     if (this.mode === nextMode) return this.modeEpoch;
     this.mode = nextMode;
     this.modeEpoch += 1;
+    this.abortAllInFlight();
     this.inFlightByTrip.clear();
     this.activeTripsInFlight = false;
     this.lastError = null;
@@ -172,6 +183,11 @@ export class PingScheduler {
     if (credentials.telemetryKey !== undefined) {
       this.telemetryKey = credentials.telemetryKey.trim();
     }
+    // Invalidate & abort requests dispatched under previous credentials so late 401s cannot poison the new session
+    this.modeEpoch += 1;
+    this.abortAllInFlight();
+    this.inFlightByTrip.clear();
+    this.activeTripsInFlight = false;
     this.resetAuthCircuitBreaker();
   }
 
@@ -196,7 +212,7 @@ export class PingScheduler {
 
     if (this.refreshTimer === null) {
       this.refreshTimer = setInterval(() => {
-        if (this.mode === "LIVE") {
+        if (this.mode === "LIVE" && !this.pausedByAuthBreaker) {
           void this.refreshActiveTrips();
         }
       }, this.activeTripsRefreshMs);
@@ -217,6 +233,7 @@ export class PingScheduler {
   public dispose(): void {
     this.stop();
     this.modeEpoch += 1;
+    this.abortAllInFlight();
     this.inFlightByTrip.clear();
     this.activeTripsInFlight = false;
   }
@@ -261,8 +278,15 @@ export class PingScheduler {
 
     const epoch = this.modeEpoch;
     const reqId = (this.requestSeq += 1);
+    const controller = new AbortController();
     this.inFlightByTrip.set(payload.tripId, reqId);
+    this.pingControllers.set(payload.tripId, controller);
     const startedAtMs = this.nowMs();
+    let timedOut = false;
+    const timeoutId = setTimeout(() => {
+      timedOut = true;
+      controller.abort(new DOMException("Ping timeout", "TimeoutError"));
+    }, this.pingTimeoutMs);
 
     const headers: Record<string, string> = {
       "Content-Type": "application/json",
@@ -283,39 +307,45 @@ export class PingScheduler {
         method: "POST",
         headers,
         body: JSON.stringify(payload),
+        signal: controller.signal,
         cache: "no-store",
       });
 
       httpStatus = response.status;
       ok = response.ok;
 
-      if (!ok) {
-        const rawText = await response.text().catch(() => "");
-        if (rawText.trim().length > 0) {
-          try {
-            const parsed = JSON.parse(rawText) as { error?: unknown; upstreamStatus?: unknown };
-            if (typeof parsed.upstreamStatus === "number") {
-              httpStatus = parsed.upstreamStatus;
-            }
-            if (typeof parsed.error === "string" && parsed.error.trim().length > 0) {
-              errorMessage = parsed.error;
-            }
-          } catch {
-            // Keep generic HTTP error message below
+      // Always drain body and surface BFF upstreamStatus (e.g. 204 No Content) when available
+      const rawText = await response.text().catch(() => "");
+      if (rawText.trim().length > 0) {
+        try {
+          const parsed = JSON.parse(rawText) as { error?: unknown; upstreamStatus?: unknown };
+          if (typeof parsed.upstreamStatus === "number") {
+            httpStatus = parsed.upstreamStatus;
           }
+          if (!ok && typeof parsed.error === "string" && parsed.error.trim().length > 0) {
+            errorMessage = parsed.error;
+          }
+        } catch {
+          // Keep generic HTTP status/error below
         }
+      }
+      if (!ok) {
         errorMessage ??= `HTTP ${httpStatus}`;
       }
     } catch (error) {
       ok = false;
       httpStatus = null;
-      errorMessage =
-        error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError")
-          ? "Timeout (>3s)"
-          : "Lỗi kết nối mạng";
+      const isTimeout =
+        timedOut ||
+        (error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError"));
+      errorMessage = isTimeout ? "Timeout (>3s)" : "Lỗi kết nối mạng";
     } finally {
+      clearTimeout(timeoutId);
       if (this.inFlightByTrip.get(payload.tripId) === reqId) {
         this.inFlightByTrip.delete(payload.tripId);
+      }
+      if (this.pingControllers.get(payload.tripId) === controller) {
+        this.pingControllers.delete(payload.tripId);
       }
     }
 
@@ -374,7 +404,14 @@ export class PingScheduler {
     }
 
     const epoch = this.modeEpoch;
+    const controller = new AbortController();
     this.activeTripsInFlight = true;
+    this.activeTripsController = controller;
+    let timedOut = false;
+    const timeoutId = setTimeout(() => {
+      timedOut = true;
+      controller.abort(new DOMException("Active trips timeout", "TimeoutError"));
+    }, this.activeTripsTimeoutMs);
 
     const headers: Record<string, string> = {
       Accept: "application/json",
@@ -390,6 +427,7 @@ export class PingScheduler {
       const response = await this.fetchImpl(this.activeTripsEndpoint, {
         method: "GET",
         headers,
+        signal: controller.signal,
         cache: "no-store",
       });
 
@@ -432,8 +470,25 @@ export class PingScheduler {
         };
       }
 
-      const parsed = JSON.parse(rawText) as Partial<ActiveTripsSyncPayload>;
-      const trips = Array.isArray(parsed.trips) ? parsed.trips : [];
+      const rawParsed: unknown = JSON.parse(rawText);
+      const parsed =
+        rawParsed && typeof rawParsed === "object" && !Array.isArray(rawParsed)
+          ? (rawParsed as Partial<ActiveTripsSyncPayload>)
+          : null;
+      if (!parsed || !Array.isArray(parsed.trips)) {
+        const errorMessage = "Dữ liệu active-trips không hợp lệ (giữ nguyên đoàn xe hiện tại).";
+        this.lastError = errorMessage;
+        this.onSyncError?.(errorMessage, httpStatus);
+        this.emitStatus();
+        return {
+          ok: false,
+          preservedFleet: true,
+          httpStatus,
+          error: errorMessage,
+        };
+      }
+
+      const trips = parsed.trips;
       const allTrips = Array.isArray(parsed.allTrips) ? parsed.allTrips : trips;
       const fetchedAtIso =
         typeof parsed.fetchedAtIso === "string"
@@ -454,10 +509,12 @@ export class PingScheduler {
         return { ok: false, discardedAsStale: true, httpStatus: null };
       }
 
-      const errorMessage =
-        error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError")
-          ? "Hết thời gian chờ khi tải active-trips (giữ nguyên đoàn xe hiện tại)."
-          : "Mất kết nối tới F-BUS active-trips (giữ nguyên đoàn xe hiện tại).";
+      const isTimeout =
+        timedOut ||
+        (error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError"));
+      const errorMessage = isTimeout
+        ? "Hết thời gian chờ khi tải active-trips (giữ nguyên đoàn xe hiện tại)."
+        : "Mất kết nối tới F-BUS active-trips (giữ nguyên đoàn xe hiện tại).";
       this.lastError = errorMessage;
       this.onSyncError?.(errorMessage, null);
       this.emitStatus();
@@ -469,9 +526,32 @@ export class PingScheduler {
         error: errorMessage,
       };
     } finally {
+      clearTimeout(timeoutId);
+      if (this.activeTripsController === controller) {
+        this.activeTripsController = null;
+      }
       if (epoch === this.modeEpoch) {
         this.activeTripsInFlight = false;
       }
+    }
+  }
+
+  private abortAllInFlight(): void {
+    for (const controller of this.pingControllers.values()) {
+      try {
+        controller.abort();
+      } catch {
+        // Ignore abort errors
+      }
+    }
+    this.pingControllers.clear();
+    if (this.activeTripsController) {
+      try {
+        this.activeTripsController.abort();
+      } catch {
+        // Ignore abort errors
+      }
+      this.activeTripsController = null;
     }
   }
 

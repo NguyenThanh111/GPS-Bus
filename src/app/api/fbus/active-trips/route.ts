@@ -40,9 +40,20 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     const upstreamRes = await fetch(`${target.baseUrl}/api/telemetry/active-trips`, {
       method: "GET",
       headers,
+      redirect: "manual",
       signal: AbortSignal.timeout(ACTIVE_TRIPS_TIMEOUT_MS),
       cache: "no-store",
     });
+
+    if (upstreamRes.status >= 300 && upstreamRes.status < 400) {
+      return NextResponse.json(
+        {
+          error: "F-BUS Backend trả về chuyển hướng (redirect) không được phép.",
+          upstreamStatus: upstreamRes.status,
+        },
+        { status: 502, headers: NO_STORE_HEADERS },
+      );
+    }
 
     const rawText = await upstreamRes.text();
 

@@ -132,9 +132,11 @@ describe("fbusNormalizer & BFF routes", () => {
       // Non-HTTPS on hosted domains
       { url: "http://fbus.onrender.com", env: "development" },
       { url: "http://fbus.vercel.app", env: "development" },
-      // Non-subdomain / lookalike suffixes
+      // Non-subdomain / lookalike suffixes & malformed labels
       { url: "https://onrender.com", env: "development" },
       { url: "https://evil-onrender.com", env: "development" },
+      { url: "https://foo..onrender.com", env: "development" },
+      { url: "https://localhost:8080", env: "development" },
       // Metadata & internal private IPs
       { url: "http://169.254.169.254/latest/meta-data", env: "development" },
       { url: "http://10.0.0.5:8080", env: "development" },
@@ -337,6 +339,7 @@ describe("fbusNormalizer & BFF routes", () => {
       { tripId: "t1", vehicleCode: "01", lat: 95, lng: 106, speedKmh: 0, fuelLevelPct: 0, currentStopOrder: 1, headingDeg: 0 },
       { tripId: "t1", vehicleCode: "01", lat: 10, lng: 106, speedKmh: -1, fuelLevelPct: 0, currentStopOrder: 1, headingDeg: 0 },
       { tripId: "t1", vehicleCode: "01", lat: 10, lng: 106, speedKmh: 10, fuelLevelPct: 101, currentStopOrder: 1, headingDeg: 0 },
+      { tripId: "t1", vehicleCode: "01", lat: 10, lng: 106, speedKmh: 10, fuelLevelPct: 50, currentStopOrder: 0, headingDeg: 0 },
       { tripId: "t1", vehicleCode: "01", lat: 10, lng: 106, speedKmh: 10, fuelLevelPct: 50, currentStopOrder: 1.5, headingDeg: 0 },
       { tripId: "t1", vehicleCode: "01", lat: 10, lng: 106, speedKmh: 10, fuelLevelPct: 50, currentStopOrder: 1, headingDeg: 360 },
       { tripId: "t1", vehicleCode: "01", lat: Number.NaN, lng: 106, speedKmh: 10, fuelLevelPct: 50, currentStopOrder: 1, headingDeg: 90 },
@@ -446,5 +449,62 @@ describe("fbusNormalizer & BFF routes", () => {
       }),
     );
     expect(timeoutRes.status).toBe(504);
+
+    // 6) Blank FBUS_API_BASE_URL="" falls back to default Render URL instead of failing 400
+    process.env.FBUS_API_BASE_URL = "   ";
+    const blankEnvTarget = resolveFbusRequestTarget({ nodeEnv: "production" });
+    expect(blankEnvTarget.ok).toBe(true);
+    if (blankEnvTarget.ok) {
+      expect(blankEnvTarget.baseUrl).toBe("https://fbus-shuttle-reservation.onrender.com");
+      expect(blankEnvTarget.usesDefaultBaseUrl).toBe(true);
+    }
+
+    // 7) CRLF in override telemetry key is rejected cleanly
+    const crlfKeyTarget = resolveFbusRequestTarget({
+      overrideTelemetryKey: "bad\r\nX-Injected: 1",
+    });
+    expect(crlfKeyTarget.ok).toBe(false);
+
+    // 8) SSRF 3xx redirect bypass is blocked with redirect: "manual" on both BFF routes
+    process.env.FBUS_API_BASE_URL = "https://fbus-shuttle-reservation.onrender.com";
+    const redirectFetch = vi.fn().mockResolvedValue(
+      new Response(null, {
+        status: 302,
+        headers: { Location: "http://169.254.169.254/latest/meta-data/" },
+      }),
+    );
+    globalThis.fetch = redirectFetch as unknown as typeof fetch;
+
+    const redirectTripsRes = await getActiveTripsRoute(
+      new NextRequest("http://localhost:3001/api/fbus/active-trips", {
+        headers: { "X-Fbus-Base-Url": "https://evil-redirector.onrender.com" },
+      }),
+    );
+    expect(redirectTripsRes.status).toBe(502);
+    expect(redirectTripsRes.headers.get("Cache-Control")).toBe("no-store");
+    expect(redirectFetch.mock.calls[0][1]?.redirect).toBe("manual");
+
+    const redirectPingRes = await postPingRoute(
+      new NextRequest("http://localhost:3001/api/fbus/ping", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Fbus-Base-Url": "https://evil-redirector.onrender.com",
+        },
+        body: JSON.stringify({
+          tripId: "trip-1",
+          vehicleCode: "01",
+          lat: 10.8411,
+          lng: 106.8099,
+          speedKmh: 30,
+          fuelLevelPct: 80,
+          currentStopOrder: 1,
+          headingDeg: 90,
+        }),
+      }),
+    );
+    expect(redirectPingRes.status).toBe(502);
+    expect(redirectPingRes.headers.get("Cache-Control")).toBe("no-store");
+    expect(redirectFetch.mock.calls[1][1]?.redirect).toBe("manual");
   });
 });

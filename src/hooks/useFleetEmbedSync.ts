@@ -8,6 +8,7 @@ export const FLEET_POLL_INTERVAL_MS = 2000;
 export const BROADCAST_FRESHNESS_WINDOW_MS = 1500;
 export const ACTIVE_PUSH_INTERVAL_MS = 2000;
 export const IDLE_HEARTBEAT_INTERVAL_MS = 45000;
+export const FLEET_REQUEST_TIMEOUT_MS = 4000;
 
 export type FleetSyncRole = "reader" | "writer";
 export type FleetSyncTransport = "idle" | "broadcast" | "http";
@@ -33,6 +34,7 @@ export interface UseFleetEmbedSyncOptions {
   activePushIntervalMs?: number;
   idleHeartbeatIntervalMs?: number;
   broadcastFreshnessMs?: number;
+  requestTimeoutMs?: number;
 }
 
 export interface UseFleetEmbedSyncResult extends FleetSyncState {
@@ -111,11 +113,15 @@ function isBroadcastFleetMessage(
 ): data is { type: "FLEET_SNAPSHOT"; snapshot: FleetSnapshot } {
   if (!data || typeof data !== "object") return false;
   const candidate = data as { type?: unknown; snapshot?: unknown };
-  return (
-    candidate.type === "FLEET_SNAPSHOT" &&
-    Boolean(candidate.snapshot) &&
-    typeof candidate.snapshot === "object"
-  );
+  if (
+    candidate.type !== "FLEET_SNAPSHOT" ||
+    !candidate.snapshot ||
+    typeof candidate.snapshot !== "object"
+  ) {
+    return false;
+  }
+  const snap = candidate.snapshot as Partial<FleetSnapshot>;
+  return Array.isArray(snap.vehicles) && Array.isArray(snap.routes);
 }
 
 export interface FleetSyncControllerOptions {
@@ -126,6 +132,7 @@ export interface FleetSyncControllerOptions {
   activePushIntervalMs?: number;
   idleHeartbeatIntervalMs?: number;
   broadcastFreshnessMs?: number;
+  requestTimeoutMs?: number;
   fetchImpl?: typeof fetch;
   nowMs?: () => number;
   getVisibilityState?: () => string;
@@ -183,6 +190,7 @@ export function createFleetSyncController(
     options.idleHeartbeatIntervalMs ?? IDLE_HEARTBEAT_INTERVAL_MS;
   const broadcastFreshnessMs =
     options.broadcastFreshnessMs ?? BROADCAST_FRESHNESS_WINDOW_MS;
+  const requestTimeoutMs = options.requestTimeoutMs ?? FLEET_REQUEST_TIMEOUT_MS;
   const fetchImpl = options.fetchImpl ?? ((...args) => globalThis.fetch(...args));
   const nowMs = options.nowMs ?? (() => Date.now());
   const getVisibilityState =
@@ -205,6 +213,9 @@ export function createFleetSyncController(
   let lastPushWasStationary: boolean | null = null;
   let pollInFlight = false;
   let pushInFlight = false;
+  let pushSeq = 0;
+  let pollController: AbortController | null = null;
+  let pushController: AbortController | null = null;
   let disposed = false;
 
   const updateState = (patch: Partial<FleetSyncState>) => {
@@ -213,14 +224,26 @@ export function createFleetSyncController(
     options.onStateChange?.(state);
   };
 
+  const broadcastSnapshot = (taggedSnapshot: FleetSnapshot) => {
+    if (!channel) return;
+    try {
+      channel.postMessage({
+        type: "FLEET_SNAPSHOT",
+        snapshot: taggedSnapshot,
+      });
+    } catch {
+      // Ignore cross-origin / closed channel errors
+    }
+  };
+
   const pollNow = async (): Promise<boolean> => {
     if (disposed || options.role !== "reader" || pollInFlight) return false;
 
-    const currentNowMs = nowMs();
+    const pollStartedAtMs = nowMs();
     if (
       shouldSkipHttpPoll({
         visibilityState: getVisibilityState(),
-        nowMs: currentNowMs,
+        nowMs: pollStartedAtMs,
         lastBroadcastAtMs,
         broadcastFreshnessMs,
       })
@@ -229,14 +252,27 @@ export function createFleetSyncController(
     }
 
     pollInFlight = true;
+    const controller = new AbortController();
+    pollController = controller;
+    const timeoutId = setTimeout(() => {
+      controller.abort(new DOMException("Fleet poll timeout", "TimeoutError"));
+    }, requestTimeoutMs);
+
     try {
       const response = await fetchImpl(endpoint, {
         method: "GET",
+        signal: controller.signal,
         cache: "no-store",
       });
       if (!response.ok || disposed) return false;
 
       const body = (await response.json()) as { snapshot?: FleetSnapshot | null };
+      if (disposed) return false;
+      // Never let a slower in-flight HTTP response overwrite a newer BroadcastChannel frame
+      if (lastBroadcastAtMs !== null && lastBroadcastAtMs >= pollStartedAtMs) {
+        return false;
+      }
+
       if (body.snapshot) {
         updateState({
           snapshot: body.snapshot,
@@ -248,6 +284,10 @@ export function createFleetSyncController(
     } catch {
       return false;
     } finally {
+      clearTimeout(timeoutId);
+      if (pollController === controller) {
+        pollController = null;
+      }
       pollInFlight = false;
     }
   };
@@ -264,18 +304,12 @@ export function createFleetSyncController(
     };
 
     const currentNowMs = nowMs();
+    const isForceTakeover = publishOptions.forceTakeover === true;
     updateState({ snapshot: taggedSnapshot });
 
-    // Broadcast immediately on same-origin BroadcastChannel (zero network cost)
-    if (channel) {
-      try {
-        channel.postMessage({
-          type: "FLEET_SNAPSHOT",
-          snapshot: taggedSnapshot,
-        });
-      } catch {
-        // Ignore cross-origin / closed channel errors
-      }
+    // Only emit on same-origin BroadcastChannel when we are NOT a conflicted passive tab
+    if (!state.activeWriterConflict) {
+      broadcastSnapshot(taggedSnapshot);
     }
 
     const stationary = isFleetStationary(taggedSnapshot);
@@ -285,29 +319,49 @@ export function createFleetSyncController(
       lastPushWasStationary,
       isStationary: stationary,
       activeWriterConflict: state.activeWriterConflict,
-      forceTakeover: publishOptions.forceTakeover,
+      forceTakeover: isForceTakeover,
       immediate: publishOptions.immediate,
       activePushIntervalMs,
       idleHeartbeatIntervalMs,
     });
 
-    if (!shouldPush || pushInFlight) {
+    if (!shouldPush) {
       return false;
     }
 
+    if (pushInFlight) {
+      if (!isForceTakeover) {
+        return false;
+      }
+      // Supersede any pending non-takeover push so explicit operator takeover is never dropped
+      try {
+        pushController?.abort();
+      } catch {
+        // Ignore abort errors
+      }
+    }
+
+    const myPushSeq = (pushSeq += 1);
     pushInFlight = true;
+    const controller = new AbortController();
+    pushController = controller;
+    const timeoutId = setTimeout(() => {
+      controller.abort(new DOMException("Fleet push timeout", "TimeoutError"));
+    }, requestTimeoutMs);
+
     try {
       const response = await fetchImpl(endpoint, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           snapshot: taggedSnapshot,
-          forceTakeover: publishOptions.forceTakeover === true,
+          forceTakeover: isForceTakeover,
         }),
+        signal: controller.signal,
         cache: "no-store",
       });
 
-      if (disposed) return false;
+      if (disposed || pushSeq !== myPushSeq) return false;
 
       if (response.status === 409) {
         updateState({ activeWriterConflict: true });
@@ -315,6 +369,7 @@ export function createFleetSyncController(
       }
 
       if (response.ok) {
+        const hadConflict = state.activeWriterConflict;
         lastPushAtMs = nowMs();
         lastPushWasStationary = stationary;
         updateState({
@@ -322,6 +377,9 @@ export function createFleetSyncController(
           transport: "http",
           lastSyncedAtMs: lastPushAtMs,
         });
+        if (hadConflict) {
+          broadcastSnapshot(taggedSnapshot);
+        }
         return true;
       }
 
@@ -329,7 +387,13 @@ export function createFleetSyncController(
     } catch {
       return false;
     } finally {
-      pushInFlight = false;
+      clearTimeout(timeoutId);
+      if (pushController === controller) {
+        pushController = null;
+      }
+      if (pushSeq === myPushSeq) {
+        pushInFlight = false;
+      }
     }
   };
 
@@ -382,6 +446,18 @@ export function createFleetSyncController(
       clearInterval(pollTimer);
       pollTimer = null;
     }
+    try {
+      pollController?.abort();
+    } catch {
+      // Ignore abort errors
+    }
+    pollController = null;
+    try {
+      pushController?.abort();
+    } catch {
+      // Ignore abort errors
+    }
+    pushController = null;
     if (typeof document !== "undefined") {
       document.removeEventListener("visibilitychange", handleVisibilityChange);
     }
@@ -417,30 +493,32 @@ export function useFleetEmbedSync(
     activePushIntervalMs,
     idleHeartbeatIntervalMs,
     broadcastFreshnessMs,
+    requestTimeoutMs,
   } = options;
 
-  const writerIdRef = useRef<string>(generateWriterId());
+  const [writerId] = useState<string>(() => generateWriterId());
   const controllerRef = useRef<FleetSyncController | null>(null);
 
-  const [state, setState] = useState<FleetSyncState>({
+  const [state, setState] = useState<FleetSyncState>(() => ({
     snapshot: null,
     transport: "idle",
     activeWriterConflict: false,
     lastSyncedAtMs: null,
-    writerId: writerIdRef.current,
-  });
+    writerId,
+  }));
 
   useEffect(() => {
     if (!enabled) return;
 
     const controller = createFleetSyncController({
       role,
-      writerId: writerIdRef.current,
+      writerId,
       endpoint,
       pollIntervalMs,
       activePushIntervalMs,
       idleHeartbeatIntervalMs,
       broadcastFreshnessMs,
+      requestTimeoutMs,
       onStateChange: (nextState) => setState(nextState),
     });
 
@@ -456,11 +534,13 @@ export function useFleetEmbedSync(
   }, [
     role,
     enabled,
+    writerId,
     endpoint,
     pollIntervalMs,
     activePushIntervalMs,
     idleHeartbeatIntervalMs,
     broadcastFreshnessMs,
+    requestTimeoutMs,
   ]);
 
   const publishSnapshot = useCallback(
