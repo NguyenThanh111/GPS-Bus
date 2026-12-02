@@ -45,7 +45,7 @@ export interface VehicleSimState extends TelemetryPingPayload {
   totalDistanceKm: number;
   manualTrafficJam: boolean;
   inRushHourHotspotId: string | null;
-  lowFuelWarning: boolean; // true when fuelLevelPct <= 15
+  lowFuelWarning: boolean; // true when fuelLevelPct < 15 (matches F-BUS lowFuelAlert)
   etaToNextStopSec: number | null;
   updatedAtMs: number;
 }

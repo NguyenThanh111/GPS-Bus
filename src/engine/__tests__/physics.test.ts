@@ -8,10 +8,12 @@ import {
 import { calculateEtaToStop, calculateSegmentTravelSec } from "@/engine/eta";
 import {
   clampDtRealSec,
+  CONGESTED_SPEED_CAP_KMH,
   CONGESTION_FUEL_MULTIPLIER,
   formatFuelPct,
   INTERMEDIATE_DWELL_SEC,
   MAX_DT_REAL_SEC,
+  resolveFuelBurnPctPerKm,
   SimulationEngine,
   TERMINAL_DWELL_SEC,
 } from "@/engine/physics";
@@ -1071,5 +1073,109 @@ describe("physics engine & ETA", () => {
         simulatedEpochMs: utc7(2026, 12, 3, 10, 0),
       }),
     ).toBe(0);
+  });
+
+  it("normalizes F-BUS VNĐ/km fuelCostPerKm (4200/3200/2200) while preserving mock %/km and raw ActiveTrip field", () => {
+    expect(resolveFuelBurnPctPerKm(4200)).toBeCloseTo(0.8, 6);
+    expect(resolveFuelBurnPctPerKm(3500)).toBeCloseTo((3500 / 4200) * 0.8, 6);
+    expect(resolveFuelBurnPctPerKm(3200)).toBeCloseTo((3200 / 4200) * 0.8, 6);
+    expect(resolveFuelBurnPctPerKm(2200)).toBeCloseTo((2200 / 4200) * 0.8, 6);
+    // Clamps extreme VNĐ/km values into [0.2, 2.5]
+    expect(resolveFuelBurnPctPerKm(500)).toBe(0.2);
+    expect(resolveFuelBurnPctPerKm(50000)).toBe(2.5);
+    // Preserves direct %/km values (<= 20) and falls back to 0.8 on non-positive / NaN
+    expect(resolveFuelBurnPctPerKm(0.8)).toBe(0.8);
+    expect(resolveFuelBurnPctPerKm(1.5)).toBe(1.5);
+    expect(resolveFuelBurnPctPerKm(20)).toBe(20);
+    expect(resolveFuelBurnPctPerKm(0)).toBe(0.8);
+    expect(resolveFuelBurnPctPerKm(-100)).toBe(0.8);
+    expect(resolveFuelBurnPctPerKm(Number.NaN)).toBe(0.8);
+
+    const td01 = loadMockTripInput(0);
+    const runWithCost = (fuelCostPerKm: number) => {
+      const trip: ActiveTrip = {
+        ...td01.trip,
+        tripId: `trip-vnd-${fuelCostPerKm}`,
+        fuelCostPerKm,
+        fuelLevelPct: 90.0,
+      };
+      const engine = new SimulationEngine({
+        initialSimulatedEpochMs: utc7(2026, 12, 3, 10, 0),
+        timeScale: 1,
+        enableSpeedVariation: false,
+      });
+      engine.syncActiveTrips([{ trip, geometry: td01.geometry }]);
+      engine.startVehicle(trip.tripId);
+      for (let i = 0; i < 360; i += 1) {
+        engine.step(0.25); // 90s @ 40km/h = 1.0 km
+      }
+      return {
+        trip,
+        progressKm: engine.getVehicleState(trip.tripId)!.progressKm,
+        burned: 90.0 - engine.getInternalFuelLevelPct(trip.tripId)!,
+      };
+    };
+
+    const bigBus = runWithCost(4200);
+    const smallBus = runWithCost(2200);
+    expect(bigBus.progressKm).toBeCloseTo(1.0, 5);
+    expect(bigBus.burned).toBeCloseTo(0.8, 5);
+    expect(bigBus.trip.fuelCostPerKm).toBe(4200); // Raw VNĐ/km preserved untouched
+    expect(smallBus.burned).toBeCloseTo((2200 / 4200) * 0.8, 5);
+    expect(smallBus.trip.fuelCostPerKm).toBe(2200);
+  });
+
+  it("enforces strict < 15.0% lowFuelWarning and clamps jammed/hotspot speeds <= 11.5 km/h (< 12.0 km/h)", () => {
+    const td03 = loadMockTripInput(2);
+
+    // 15.0% -> false, 14.9% -> true (strict < 15.0 matching F-BUS lowFuelAlert)
+    const exact15Trip: ActiveTrip = {
+      ...td03.trip,
+      tripId: "trip-fuel-15-0",
+      fuelLevelPct: 15.0,
+    };
+    const below15Trip: ActiveTrip = {
+      ...td03.trip,
+      tripId: "trip-fuel-14-9",
+      fuelLevelPct: 14.9,
+    };
+
+    const fuelEngine = new SimulationEngine({
+      initialSimulatedEpochMs: utc7(2026, 12, 3, 10, 0),
+      enableSpeedVariation: false,
+    });
+    fuelEngine.syncActiveTrips([
+      { trip: exact15Trip, geometry: td03.geometry },
+      { trip: below15Trip, geometry: td03.geometry },
+    ]);
+
+    expect(fuelEngine.getVehicleState("trip-fuel-15-0")!.fuelLevelPct).toBe(15);
+    expect(fuelEngine.getVehicleState("trip-fuel-15-0")!.lowFuelWarning).toBe(false);
+    expect(fuelEngine.getVehicleState("trip-fuel-14-9")!.fuelLevelPct).toBe(14.9);
+    expect(fuelEngine.getVehicleState("trip-fuel-14-9")!.lowFuelWarning).toBe(true);
+
+    // High-threshold hotspot (11.8 km/h) with sinusoidal variation must stay <= 11.5 (< 12.0)
+    const borderlineHotspot: TrafficHotspot = {
+      id: "HS-BORDERLINE",
+      name: "Borderline Jam",
+      lat: td03.trip.stops[0].lat,
+      lng: td03.trip.stops[0].lng,
+      radiusMeters: 2000,
+      congestedSpeedKmh: 11.8,
+    };
+    const jamEngine = new SimulationEngine({
+      initialSimulatedEpochMs: utc7(2026, 12, 3, 7, 15), // Morning rush hour
+      hotspots: [borderlineHotspot],
+      enableSpeedVariation: true,
+    });
+    jamEngine.syncActiveTrips([td03]);
+    jamEngine.startVehicle(td03.trip.tripId);
+
+    for (let i = 0; i < 80; i += 1) {
+      jamEngine.step(0.25);
+      const st = jamEngine.getVehicleState(td03.trip.tripId)!;
+      expect(st.speedKmh).toBeLessThanOrEqual(CONGESTED_SPEED_CAP_KMH);
+      expect(st.speedKmh).toBeLessThan(12.0);
+    }
   });
 });
