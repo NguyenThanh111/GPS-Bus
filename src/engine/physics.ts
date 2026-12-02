@@ -1,0 +1,733 @@
+import { THUDUC_HOTSPOTS } from "@/data/thuduc-hotspots";
+import { calculateEtaToStop, INTERMEDIATE_STOP_DWELL_SEC } from "@/engine/eta";
+import {
+  indexPolyline,
+  samplePolylineAtKm,
+  type IndexedPolyline,
+  type PolylineSample,
+} from "@/engine/polyline";
+import {
+  findActiveRushHourHotspot,
+  isRushHour,
+  jumpToEveningRushHour,
+  jumpToMorningRushHour,
+  jumpToRushHourPreset,
+} from "@/engine/rushHour";
+import { applyGeometryStopDistances } from "@/lib/osrm";
+import type {
+  DataSourceMode,
+  RushHourPreset,
+  TimeScale,
+  WorkerTripInput,
+} from "@/types/simulator";
+import type {
+  ActiveTrip,
+  FleetSnapshot,
+  FleetSnapshotRoute,
+  TelemetryPingPayload,
+  TrafficHotspot,
+  TripStop,
+  VehicleRunStatus,
+  VehicleSimState,
+} from "@/types/telemetry";
+
+export const MAX_DT_REAL_SEC = 0.25;
+export const INTERMEDIATE_DWELL_SEC = INTERMEDIATE_STOP_DWELL_SEC;
+export const TERMINAL_DWELL_SEC = 10;
+export const MANUAL_TRAFFIC_JAM_SPEED_KMH = 8.0;
+export const CONGESTION_FUEL_SPEED_THRESHOLD_KMH = 12;
+export const CONGESTION_FUEL_MULTIPLIER = 1.3;
+export const DEFAULT_FUEL_COST_PER_KM = 0.8;
+export const LOW_FUEL_TRIGGER_PCT = 10.0;
+export const LOW_FUEL_WARNING_THRESHOLD_PCT = 15.0;
+export const FULL_FUEL_PCT = 100.0;
+
+const DWELL_EPSILON_SEC = 1e-6;
+const FUEL_ZERO_EPSILON = 1e-12;
+const SPEED_WAVE_PERIOD_SEC = 18;
+
+export interface SimulationEngineOptions {
+  initialSimulatedEpochMs?: number;
+  timeScale?: TimeScale;
+  autoLoop?: boolean;
+  dataSourceMode?: DataSourceMode;
+  hotspots?: readonly TrafficHotspot[];
+  enableSpeedVariation?: boolean;
+}
+
+interface InternalVehicleRecord {
+  trip: ActiveTrip;
+  stops: TripStop[];
+  indexed: IndexedPolyline;
+  phaseOffsetRad: number;
+  initialFuelLevelPct: number;
+  internalFuelLevelPct: number; // Raw float64 to avoid 20Hz rounding drift
+  status: VehicleRunStatus;
+  pausedFromStatus: "RUNNING" | "DWELLING";
+  progressKm: number;
+  currentStopOrder: number;
+  remainingDwellSec: number;
+  manualTrafficJam: boolean;
+  sample: PolylineSample;
+  output: VehicleSimState;
+}
+
+export function clampDtRealSec(rawDtSec: number): number {
+  if (!Number.isFinite(rawDtSec) || rawDtSec <= 0) return 0;
+  return Math.min(rawDtSec, MAX_DT_REAL_SEC);
+}
+
+// Guarantees 0.0% is only serialized when internal float64 fuel is truly <= 0
+export function formatFuelPct(fuel: number): number {
+  if (!Number.isFinite(fuel) || fuel <= 0) return 0;
+  if (fuel >= FULL_FUEL_PCT) return FULL_FUEL_PCT;
+  return Math.max(0.1, Number(fuel.toFixed(1)));
+}
+
+function formatSpeedKmh(speed: number): number {
+  if (!Number.isFinite(speed) || speed <= 0) return 0;
+  const rounded = Number(speed.toFixed(1));
+  return rounded === 0 ? 0 : rounded;
+}
+
+function formatRemainingDwellSec(sec: number): number {
+  if (!Number.isFinite(sec) || sec <= DWELL_EPSILON_SEC) return 0;
+  const rounded = Number(sec.toFixed(2));
+  return rounded === 0 ? 0 : rounded;
+}
+
+function hashStringToPhase(value: string): number {
+  let hash = 0;
+  for (let i = 0; i < value.length; i += 1) {
+    hash = (hash * 31 + value.charCodeAt(i)) | 0;
+  }
+  return ((hash & 0xffff) / 0xffff) * Math.PI * 2;
+}
+
+function normalizeStops(trip: ActiveTrip, geometry: WorkerTripInput["geometry"]): TripStop[] {
+  const sorted = [...trip.stops].sort((a, b) => a.stopOrder - b.stopOrder);
+  return applyGeometryStopDistances(sorted, geometry);
+}
+
+function clampFuel(value: number): number {
+  if (!Number.isFinite(value)) return FULL_FUEL_PCT;
+  return Math.max(0, Math.min(FULL_FUEL_PCT, value));
+}
+
+export function toTelemetryPingPayload(state: VehicleSimState): TelemetryPingPayload {
+  return {
+    tripId: state.tripId,
+    vehicleCode: state.vehicleCode,
+    lat: state.lat,
+    lng: state.lng,
+    speedKmh: state.speedKmh,
+    fuelLevelPct: state.fuelLevelPct,
+    currentStopOrder: state.currentStopOrder,
+    headingDeg: state.headingDeg,
+  };
+}
+
+export class SimulationEngine {
+  private readonly vehicles = new Map<string, InternalVehicleRecord>();
+  private readonly hotspots: readonly TrafficHotspot[];
+  private readonly enableSpeedVariation: boolean;
+
+  private simulatedEpochMs: number;
+  private timeScale: TimeScale;
+  private autoLoop: boolean;
+  private dataSourceMode: DataSourceMode;
+
+  constructor(options: SimulationEngineOptions = {}) {
+    this.simulatedEpochMs =
+      options.initialSimulatedEpochMs !== undefined &&
+      Number.isFinite(options.initialSimulatedEpochMs)
+        ? options.initialSimulatedEpochMs
+        : Date.now();
+    this.timeScale = options.timeScale ?? 1;
+    this.autoLoop = options.autoLoop ?? true;
+    this.dataSourceMode = options.dataSourceMode ?? "MOCK";
+    this.hotspots = options.hotspots ?? THUDUC_HOTSPOTS;
+    this.enableSpeedVariation = options.enableSpeedVariation ?? true;
+  }
+
+  public getSimulatedEpochMs(): number {
+    return this.simulatedEpochMs;
+  }
+
+  public getTimeScale(): TimeScale {
+    return this.timeScale;
+  }
+
+  public getAutoLoop(): boolean {
+    return this.autoLoop;
+  }
+
+  public getDataSourceMode(): DataSourceMode {
+    return this.dataSourceMode;
+  }
+
+  public getVehicleState(tripId: string): VehicleSimState | null {
+    const rec = this.vehicles.get(tripId);
+    return rec ? { ...rec.output } : null;
+  }
+
+  public getInternalFuelLevelPct(tripId: string): number | null {
+    const rec = this.vehicles.get(tripId);
+    return rec ? rec.internalFuelLevelPct : null;
+  }
+
+  public setTimeScale(scale: TimeScale): void {
+    this.timeScale = scale;
+  }
+
+  public setAutoLoop(enabled: boolean): void {
+    this.autoLoop = enabled;
+  }
+
+  public setDataSourceMode(mode: DataSourceMode): void {
+    this.dataSourceMode = mode;
+  }
+
+  public setSimulatedEpochMs(epochMs: number, nowMs = Date.now()): void {
+    if (!Number.isFinite(epochMs)) return;
+    this.simulatedEpochMs = epochMs;
+    this.refreshAllOutputs(nowMs);
+  }
+
+  public jumpToMorningRushHour(nowMs = Date.now()): number {
+    this.simulatedEpochMs = jumpToMorningRushHour(this.simulatedEpochMs);
+    this.refreshAllOutputs(nowMs);
+    return this.simulatedEpochMs;
+  }
+
+  public jumpToEveningRushHour(nowMs = Date.now()): number {
+    this.simulatedEpochMs = jumpToEveningRushHour(this.simulatedEpochMs);
+    this.refreshAllOutputs(nowMs);
+    return this.simulatedEpochMs;
+  }
+
+  public jumpToRushHour(period: RushHourPreset, nowMs = Date.now()): number {
+    this.simulatedEpochMs = jumpToRushHourPreset(this.simulatedEpochMs, period);
+    this.refreshAllOutputs(nowMs);
+    return this.simulatedEpochMs;
+  }
+
+  public syncActiveTrips(
+    incoming: readonly WorkerTripInput[],
+    options: { dataSourceMode?: DataSourceMode; nowMs?: number } = {},
+  ): void {
+    const nowMs = options.nowMs ?? Date.now();
+    if (options.dataSourceMode) {
+      this.dataSourceMode = options.dataSourceMode;
+    }
+
+    const nextIds = new Set<string>();
+
+    for (const item of incoming) {
+      const { trip, geometry } = item;
+      if (geometry.coordinates.length === 0) continue;
+
+      nextIds.add(trip.tripId);
+      const stops = normalizeStops(trip, geometry);
+      const indexed = indexPolyline(geometry.coordinates);
+      const existing = this.vehicles.get(trip.tripId);
+
+      if (existing) {
+        // Preserve ALL dynamic fields for running/existing trips across 30s live refreshes
+        existing.trip = trip;
+        existing.stops = stops;
+        existing.indexed = indexed;
+        existing.initialFuelLevelPct = clampFuel(trip.fuelLevelPct);
+        existing.progressKm = Math.max(
+          0,
+          Math.min(indexed.totalDistanceKm, existing.progressKm),
+        );
+        if (
+          stops.length > 0 &&
+          !stops.some((s) => s.stopOrder === existing.currentStopOrder)
+        ) {
+          const nextMatching = stops.find(
+            (s) => s.distanceFromStartKm >= existing.progressKm,
+          );
+          existing.currentStopOrder = (
+            nextMatching ?? stops[stops.length - 1]
+          ).stopOrder;
+        }
+        this.refreshVehicleOutput(existing, nowMs);
+      } else {
+        const firstStopOrder = stops[0]?.stopOrder ?? 1;
+        const initialFuel = clampFuel(trip.fuelLevelPct);
+        const sample: PolylineSample = { lat: 0, lng: 0, headingDeg: 0, clampedKm: 0 };
+        const record: InternalVehicleRecord = {
+          trip,
+          stops,
+          indexed,
+          phaseOffsetRad: hashStringToPhase(trip.tripId),
+          initialFuelLevelPct: initialFuel,
+          internalFuelLevelPct: initialFuel,
+          status: "IDLE",
+          pausedFromStatus: "RUNNING",
+          progressKm: 0,
+          currentStopOrder: firstStopOrder,
+          remainingDwellSec: 0,
+          manualTrafficJam: false,
+          sample,
+          output: {
+            tripId: trip.tripId,
+            vehicleCode: trip.vehicleCode,
+            routeCode: trip.routeCode,
+            routeName: trip.routeName,
+            lat: stops[0]?.lat ?? 0,
+            lng: stops[0]?.lng ?? 0,
+            speedKmh: 0,
+            fuelLevelPct: formatFuelPct(initialFuel),
+            currentStopOrder: firstStopOrder,
+            headingDeg: 0,
+            nextStopName: stops[1]?.name ?? null,
+            status: "IDLE",
+            remainingDwellSec: 0,
+            progressKm: 0,
+            totalDistanceKm: indexed.totalDistanceKm,
+            manualTrafficJam: false,
+            inRushHourHotspotId: null,
+            lowFuelWarning: formatFuelPct(initialFuel) <= LOW_FUEL_WARNING_THRESHOLD_PCT,
+            etaToNextStopSec: null,
+            updatedAtMs: nowMs,
+          },
+        };
+        this.refreshVehicleOutput(record, nowMs);
+        this.vehicles.set(trip.tripId, record);
+      }
+    }
+
+    for (const existingId of Array.from(this.vehicles.keys())) {
+      if (!nextIds.has(existingId)) {
+        this.vehicles.delete(existingId);
+      }
+    }
+  }
+
+  public startVehicle(tripId: string, nowMs = Date.now()): void {
+    const rec = this.vehicles.get(tripId);
+    if (!rec) return;
+
+    if (rec.status === "IDLE") {
+      rec.status = "RUNNING";
+      rec.currentStopOrder = rec.stops[1]?.stopOrder ?? rec.stops[0]?.stopOrder ?? 1;
+      rec.remainingDwellSec = 0;
+    } else if (rec.status === "PAUSED") {
+      rec.status = rec.pausedFromStatus;
+    }
+
+    this.refreshVehicleOutput(rec, nowMs);
+  }
+
+  public pauseVehicle(tripId: string, nowMs = Date.now()): void {
+    const rec = this.vehicles.get(tripId);
+    if (!rec) return;
+
+    if (rec.status === "RUNNING" || rec.status === "DWELLING") {
+      rec.pausedFromStatus = rec.status;
+      rec.status = "PAUSED";
+      this.refreshVehicleOutput(rec, nowMs);
+    }
+  }
+
+  public startAll(nowMs = Date.now()): void {
+    for (const tripId of this.vehicles.keys()) {
+      this.startVehicle(tripId, nowMs);
+    }
+  }
+
+  public pauseAll(nowMs = Date.now()): void {
+    for (const tripId of this.vehicles.keys()) {
+      this.pauseVehicle(tripId, nowMs);
+    }
+  }
+
+  public toggleTrafficJam(tripId: string, enabled?: boolean, nowMs = Date.now()): void {
+    const rec = this.vehicles.get(tripId);
+    if (!rec) return;
+
+    rec.manualTrafficJam = enabled !== undefined ? enabled : !rec.manualTrafficJam;
+    this.refreshVehicleOutput(rec, nowMs);
+  }
+
+  public triggerLowFuel(tripId: string, nowMs = Date.now()): void {
+    const rec = this.vehicles.get(tripId);
+    if (!rec) return;
+
+    const wasEmpty = rec.internalFuelLevelPct <= 0;
+    rec.internalFuelLevelPct = LOW_FUEL_TRIGGER_PCT;
+    if (wasEmpty) {
+      this.maybeUnblockTerminalAfterRefuel(rec);
+    }
+    this.refreshVehicleOutput(rec, nowMs);
+  }
+
+  public refuelFull(tripId: string, nowMs = Date.now()): void {
+    const rec = this.vehicles.get(tripId);
+    if (!rec) return;
+
+    rec.internalFuelLevelPct = FULL_FUEL_PCT;
+    this.maybeUnblockTerminalAfterRefuel(rec);
+    this.refreshVehicleOutput(rec, nowMs);
+  }
+
+  public restartVehicle(
+    tripId: string,
+    options: { autoStart?: boolean; nowMs?: number } = {},
+  ): void {
+    const rec = this.vehicles.get(tripId);
+    if (!rec) return;
+
+    const nowMs = options.nowMs ?? Date.now();
+    const autoStart = options.autoStart ?? true;
+
+    rec.progressKm = 0;
+    rec.remainingDwellSec = 0;
+    rec.manualTrafficJam = false;
+    rec.pausedFromStatus = "RUNNING";
+    rec.internalFuelLevelPct =
+      rec.initialFuelLevelPct > 0 ? rec.initialFuelLevelPct : FULL_FUEL_PCT;
+
+    if (autoStart) {
+      rec.status = "RUNNING";
+      rec.currentStopOrder = rec.stops[1]?.stopOrder ?? rec.stops[0]?.stopOrder ?? 1;
+    } else {
+      rec.status = "IDLE";
+      rec.currentStopOrder = rec.stops[0]?.stopOrder ?? 1;
+    }
+
+    this.refreshVehicleOutput(rec, nowMs);
+  }
+
+  public restartAll(options: { autoStart?: boolean; nowMs?: number } = {}): void {
+    for (const tripId of this.vehicles.keys()) {
+      this.restartVehicle(tripId, options);
+    }
+  }
+
+  public step(rawDtRealSec: number, nowMs = Date.now()): FleetSnapshot {
+    const dtRealSec = clampDtRealSec(rawDtRealSec);
+    const dtSimSec = dtRealSec * this.timeScale;
+
+    if (dtSimSec > 0) {
+      this.simulatedEpochMs += dtSimSec * 1000;
+    }
+
+    for (const rec of this.vehicles.values()) {
+      this.stepVehicle(rec, dtSimSec);
+      this.refreshVehicleOutput(rec, nowMs);
+    }
+
+    return this.getSnapshot(nowMs);
+  }
+
+  public getSnapshot(nowMs = Date.now()): FleetSnapshot {
+    const routes: FleetSnapshotRoute[] = [];
+    const vehicles: VehicleSimState[] = [];
+
+    for (const rec of this.vehicles.values()) {
+      routes.push({
+        tripId: rec.trip.tripId,
+        routeCode: rec.trip.routeCode,
+        routeName: rec.trip.routeName,
+        stops: rec.stops,
+      });
+      vehicles.push({ ...rec.output });
+    }
+
+    return {
+      simulatedTimeIso: new Date(this.simulatedEpochMs).toISOString(),
+      timeScale: this.timeScale,
+      isRushHour: isRushHour(this.simulatedEpochMs),
+      dataSourceMode: this.dataSourceMode,
+      routes,
+      vehicles,
+      updatedAtIso: new Date(nowMs).toISOString(),
+    };
+  }
+
+  public getActivePingPayloads(): TelemetryPingPayload[] {
+    const pings: TelemetryPingPayload[] = [];
+    for (const rec of this.vehicles.values()) {
+      if (rec.status === "RUNNING" || rec.status === "DWELLING") {
+        pings.push(toTelemetryPingPayload(rec.output));
+      }
+    }
+    return pings;
+  }
+
+  private maybeUnblockTerminalAfterRefuel(rec: InternalVehicleRecord): void {
+    if (rec.status !== "RUNNING" || rec.internalFuelLevelPct <= 0) return;
+
+    const lastStop = rec.stops[rec.stops.length - 1];
+    if (!lastStop) return;
+
+    const isAtTerminal =
+      rec.currentStopOrder === lastStop.stopOrder &&
+      rec.progressKm >= lastStop.distanceFromStartKm - 1e-9;
+
+    if (!isAtTerminal) return;
+
+    if (this.autoLoop) {
+      rec.progressKm = 0;
+      rec.currentStopOrder = rec.stops[1]?.stopOrder ?? rec.stops[0]?.stopOrder ?? 1;
+      rec.remainingDwellSec = 0;
+    } else {
+      rec.status = "COMPLETED";
+    }
+  }
+
+  private stepVehicle(rec: InternalVehicleRecord, dtSimSec: number): void {
+    if (dtSimSec <= 0) return;
+    if (rec.status === "IDLE" || rec.status === "PAUSED" || rec.status === "COMPLETED") {
+      return;
+    }
+
+    if (rec.status === "DWELLING") {
+      rec.remainingDwellSec = Math.max(0, rec.remainingDwellSec - dtSimSec);
+      if (rec.remainingDwellSec <= DWELL_EPSILON_SEC) {
+        // ponytail: atomic dwell-exit transition without sub-tick movement splitting
+        rec.remainingDwellSec = 0;
+        const stopIdx = rec.stops.findIndex((s) => s.stopOrder === rec.currentStopOrder);
+        const isTerminal = stopIdx === -1 || stopIdx >= rec.stops.length - 1;
+
+        if (isTerminal) {
+          if (!this.autoLoop) {
+            rec.status = "COMPLETED";
+          } else if (rec.internalFuelLevelPct > 0) {
+            rec.progressKm = 0;
+            rec.currentStopOrder = rec.stops[1]?.stopOrder ?? rec.stops[0]?.stopOrder ?? 1;
+            rec.status = "RUNNING";
+          } else {
+            // Auto-Loop ON but fuel hit 0% at terminal: exit DWELLING halted until refueled/restarted
+            rec.status = "RUNNING";
+            rec.progressKm = rec.indexed.totalDistanceKm;
+          }
+        } else {
+          rec.currentStopOrder = rec.stops[stopIdx + 1].stopOrder;
+          rec.status = "RUNNING";
+        }
+      }
+      return;
+    }
+
+    // status === "RUNNING"
+    if (rec.internalFuelLevelPct <= 0) {
+      return;
+    }
+
+    // Defensive check if already sitting at terminal with fuel > 0
+    const lastStop = rec.stops[rec.stops.length - 1];
+    if (
+      lastStop &&
+      rec.currentStopOrder === lastStop.stopOrder &&
+      rec.progressKm >= lastStop.distanceFromStartKm - 1e-9
+    ) {
+      this.maybeUnblockTerminalAfterRefuel(rec);
+      if (rec.status !== "RUNNING") return;
+    }
+
+    samplePolylineAtKm(rec.indexed, rec.progressKm, rec.sample);
+    const activeHotspot = findActiveRushHourHotspot(
+      rec.sample.lat,
+      rec.sample.lng,
+      this.simulatedEpochMs,
+      this.hotspots,
+    );
+    const effectiveSpeedKmh = this.computeEffectiveSpeedKmh(rec, activeHotspot);
+    if (effectiveSpeedKmh <= 0) return;
+
+    const rawDeltaKm = (effectiveSpeedKmh / 3600) * dtSimSec;
+    const baseFuelCost =
+      Number.isFinite(rec.trip.fuelCostPerKm) && rec.trip.fuelCostPerKm > 0
+        ? rec.trip.fuelCostPerKm
+        : DEFAULT_FUEL_COST_PER_KM;
+    const congestionMultiplier =
+      effectiveSpeedKmh <= CONGESTION_FUEL_SPEED_THRESHOLD_KMH
+        ? CONGESTION_FUEL_MULTIPLIER
+        : 1.0;
+    const fuelBurnPerKm = baseFuelCost * congestionMultiplier;
+    const maxFuelKm = fuelBurnPerKm > 0 ? rec.internalFuelLevelPct / fuelBurnPerKm : Infinity;
+
+    const reachableDeltaKm = Math.min(rawDeltaKm, maxFuelKm);
+    const prevProgressKm = rec.progressKm;
+    const candidateNextKm = Math.min(
+      rec.indexed.totalDistanceKm,
+      prevProgressKm + reachableDeltaKm,
+    );
+
+    const targetStopIndex = rec.stops.findIndex(
+      (s) => s.stopOrder === rec.currentStopOrder,
+    );
+    const targetStop = targetStopIndex >= 0 ? rec.stops[targetStopIndex] : undefined;
+
+    // 1D Arc-Length Crossing: immune to off-road stop coordinates (~70m) & 10x speed steps
+    const crossedTargetStop =
+      targetStop !== undefined &&
+      prevProgressKm < targetStop.distanceFromStartKm &&
+      candidateNextKm >= targetStop.distanceFromStartKm;
+
+    if (crossedTargetStop && targetStop) {
+      const actualDeltaKm = Math.max(0, targetStop.distanceFromStartKm - prevProgressKm);
+      rec.progressKm = targetStop.distanceFromStartKm;
+      const burned = actualDeltaKm * fuelBurnPerKm;
+      const remainingFuel = rec.internalFuelLevelPct - burned;
+      rec.internalFuelLevelPct = remainingFuel <= FUEL_ZERO_EPSILON ? 0 : remainingFuel;
+
+      const isTerminal = targetStopIndex === rec.stops.length - 1;
+      rec.status = "DWELLING";
+      rec.currentStopOrder = targetStop.stopOrder;
+      rec.remainingDwellSec = isTerminal ? TERMINAL_DWELL_SEC : INTERMEDIATE_DWELL_SEC;
+      return;
+    }
+
+    const actualDeltaKm = Math.max(0, candidateNextKm - prevProgressKm);
+    rec.progressKm = candidateNextKm;
+
+    if (fuelBurnPerKm > 0 && rawDeltaKm >= maxFuelKm) {
+      rec.internalFuelLevelPct = 0;
+    } else {
+      const remainingFuel = rec.internalFuelLevelPct - actualDeltaKm * fuelBurnPerKm;
+      rec.internalFuelLevelPct = remainingFuel <= FUEL_ZERO_EPSILON ? 0 : remainingFuel;
+    }
+
+    // Fallback completion/loop for degenerate 0-length or already-at-end routes
+    if (rec.progressKm >= rec.indexed.totalDistanceKm && rec.indexed.totalDistanceKm === 0) {
+      if (!this.autoLoop) {
+        rec.status = "COMPLETED";
+      }
+    }
+  }
+
+  private computeEffectiveSpeedKmh(
+    rec: InternalVehicleRecord,
+    activeHotspot: TrafficHotspot | null,
+  ): number {
+    if (
+      rec.status === "IDLE" ||
+      rec.status === "PAUSED" ||
+      rec.status === "COMPLETED" ||
+      rec.status === "DWELLING" ||
+      rec.internalFuelLevelPct <= 0
+    ) {
+      return 0;
+    }
+
+    const wave = this.enableSpeedVariation
+      ? Math.sin(
+          (this.simulatedEpochMs / 1000 / SPEED_WAVE_PERIOD_SEC) * Math.PI * 2 +
+            rec.phaseOffsetRad,
+        )
+      : 0;
+
+    if (rec.manualTrafficJam) {
+      return Math.max(0, MANUAL_TRAFFIC_JAM_SPEED_KMH + wave * 0.6);
+    }
+
+    if (activeHotspot) {
+      const jitter = Math.min(0.8, activeHotspot.congestedSpeedKmh * 0.1);
+      return Math.max(0, activeHotspot.congestedSpeedKmh + wave * jitter);
+    }
+
+    const baseSpeed =
+      Number.isFinite(rec.trip.avgSpeedKmh) && rec.trip.avgSpeedKmh > 0
+        ? rec.trip.avgSpeedKmh
+        : 40.0;
+    const jitter = Math.min(1.8, baseSpeed * 0.08);
+    return Math.max(0, baseSpeed + wave * jitter);
+  }
+
+  private refreshAllOutputs(nowMs: number): void {
+    for (const rec of this.vehicles.values()) {
+      this.refreshVehicleOutput(rec, nowMs);
+    }
+  }
+
+  private refreshVehicleOutput(rec: InternalVehicleRecord, nowMs: number): void {
+    samplePolylineAtKm(rec.indexed, rec.progressKm, rec.sample);
+
+    const activeHotspot = findActiveRushHourHotspot(
+      rec.sample.lat,
+      rec.sample.lng,
+      this.simulatedEpochMs,
+      this.hotspots,
+    );
+    const speedKmh = formatSpeedKmh(this.computeEffectiveSpeedKmh(rec, activeHotspot));
+    const formattedFuel = formatFuelPct(rec.internalFuelLevelPct);
+    const remainingDwellSec =
+      rec.status === "DWELLING" ? formatRemainingDwellSec(rec.remainingDwellSec) : 0;
+
+    const nextStop = this.resolveNextStop(rec);
+    const etaToNextStopSec = nextStop
+      ? calculateEtaToStop({
+          indexed: rec.indexed,
+          stops: rec.stops,
+          targetStop: nextStop,
+          progressKm: rec.progressKm,
+          currentStopOrder: rec.currentStopOrder,
+          status: rec.status,
+          remainingDwellSec: rec.remainingDwellSec,
+          fuelLevelPct: rec.internalFuelLevelPct,
+          avgSpeedKmh: rec.trip.avgSpeedKmh,
+          manualTrafficJam: rec.manualTrafficJam,
+          simulatedEpochMs: this.simulatedEpochMs,
+          hotspots: this.hotspots,
+        })
+      : null;
+
+    rec.output = {
+      tripId: rec.trip.tripId,
+      vehicleCode: rec.trip.vehicleCode,
+      routeCode: rec.trip.routeCode,
+      routeName: rec.trip.routeName,
+      lat: rec.sample.lat,
+      lng: rec.sample.lng,
+      speedKmh,
+      fuelLevelPct: formattedFuel,
+      currentStopOrder: rec.currentStopOrder,
+      headingDeg: rec.sample.headingDeg,
+      nextStopName: nextStop?.name ?? null,
+      status: rec.status,
+      remainingDwellSec,
+      progressKm: rec.progressKm,
+      totalDistanceKm: rec.indexed.totalDistanceKm,
+      manualTrafficJam: rec.manualTrafficJam,
+      inRushHourHotspotId: activeHotspot?.id ?? null,
+      lowFuelWarning: formattedFuel <= LOW_FUEL_WARNING_THRESHOLD_PCT,
+      etaToNextStopSec,
+      updatedAtMs: nowMs,
+    };
+  }
+
+  private resolveNextStop(rec: InternalVehicleRecord): TripStop | null {
+    if (rec.stops.length === 0 || rec.status === "COMPLETED") return null;
+
+    if (rec.status === "IDLE") {
+      return rec.stops[1] ?? rec.stops[0] ?? null;
+    }
+
+    const currentIdx = rec.stops.findIndex((s) => s.stopOrder === rec.currentStopOrder);
+    if (currentIdx === -1) return null;
+
+    if (rec.status === "DWELLING") {
+      // While dwelling at stop k, next stop ahead is stop k+1 (null at terminal stop)
+      return rec.stops[currentIdx + 1] ?? null;
+    }
+
+    // If halted at terminal out of fuel, no further stop ahead
+    const lastStop = rec.stops[rec.stops.length - 1];
+    if (
+      rec.internalFuelLevelPct <= 0 &&
+      lastStop &&
+      rec.currentStopOrder === lastStop.stopOrder &&
+      rec.progressKm >= lastStop.distanceFromStartKm - 1e-9
+    ) {
+      return null;
+    }
+
+    return rec.stops[currentIdx];
+  }
+}
