@@ -43,6 +43,7 @@ export type WorkerInMessage =
   | { type: "PAUSE_ALL" }
   | { type: "RESTART_ALL" }
   | { type: "START_VEHICLE"; payload: { tripId: string } }
+  | { type: "START_VEHICLES"; payload: { tripIds: string[] } }
   | { type: "PAUSE_VEHICLE"; payload: { tripId: string } }
   | { type: "TOGGLE_TRAFFIC_JAM"; payload: { tripId: string; enabled?: boolean } }
   | { type: "TRIGGER_LOW_FUEL"; payload: { tripId: string } }

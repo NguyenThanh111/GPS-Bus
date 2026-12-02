@@ -56,11 +56,11 @@ export default function HomePage() {
     const media = window.matchMedia("(max-width: 767px)");
     const syncViewport = () => {
       setIsMobile(media.matches);
+      if (media.matches) {
+        setSidebarOpen(false);
+      }
     };
     syncViewport();
-    if (media.matches) {
-      setSidebarOpen(false);
-    }
     media.addEventListener("change", syncViewport);
     return () => media.removeEventListener("change", syncViewport);
   }, []);
@@ -308,6 +308,25 @@ export default function HomePage() {
     [isMobile],
   );
 
+  const { selectVehicleTrip } = sim;
+
+  const handleSelectScheduledTrip = useCallback(
+    (vehicleCode: string, nextTripId: string) => {
+      const currentVehicle = sim.snapshot.vehicles.find(
+        (v) => v.vehicleCode === vehicleCode,
+      );
+      selectVehicleTrip(vehicleCode, nextTripId);
+      if (currentVehicle && selectedTripId === currentVehicle.tripId) {
+        setSelectedTripId(nextTripId);
+        setFitSelectedTrigger((count) => count + 1);
+      }
+      if (currentVehicle && selectedBusTripId === currentVehicle.tripId) {
+        setSelectedBusTripId(nextTripId);
+      }
+    },
+    [sim.snapshot.vehicles, selectVehicleTrip, selectedTripId, selectedBusTripId],
+  );
+
   return (
     <main className="gps-bus-workspace relative h-[100dvh] w-full overflow-hidden">
       <MapCanvas
@@ -323,6 +342,7 @@ export default function HomePage() {
           selectedTripId={selectedTripId}
           paddingLayout={paddingLayout}
           fitSelectedTrigger={fitSelectedTrigger}
+          disableAutoFit={followedTripId !== null && followedTripId === selectedTripId}
           onSelectRoute={handleSelectRoute}
         />
 
@@ -426,7 +446,7 @@ export default function HomePage() {
         onRefuelFull={sim.refuelFull}
         onFocusVehicle={handleFocusVehicleFromDock}
         onToggleFollow={handleToggleFollow}
-        onSelectScheduledTrip={sim.selectVehicleTrip}
+        onSelectScheduledTrip={handleSelectScheduledTrip}
         onUpdateCredentials={sim.updateCredentials}
         onRefreshLiveTrips={sim.refreshLiveTrips}
         onResumeFromAuthBreaker={sim.resumeFromAuthBreaker}

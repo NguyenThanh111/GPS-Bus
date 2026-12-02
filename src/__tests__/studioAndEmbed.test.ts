@@ -1,16 +1,21 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
+import { createSimWorkerRuntime } from "@/engine/sim.worker";
 import {
   buildEmbedTelemetryMessage,
   EMBED_POSTMESSAGE_SOURCE,
   EMBED_POSTMESSAGE_TYPE,
   filterEmbedVehicles,
 } from "@/lib/embedProtocol";
-import { MOCK_ACTIVE_TRIPS, THUDUC_STOPS_BY_ID } from "@/data/thuduc-stops";
+import { buildRouteKey, MOCK_ACTIVE_TRIPS, THUDUC_STOPS_BY_ID } from "@/data/thuduc-stops";
 import {
   getThuDucTripIds,
   groupTripsByVehicleCode,
   resolveSelectedLiveTrips,
 } from "@/hooks/useSimulationController";
+import { buildFallbackRouteGeometry } from "@/lib/osrm";
+import type { WorkerOutMessage } from "@/types/simulator";
 import type { ActiveTrip, VehicleSimState } from "@/types/telemetry";
 
 function makeVehicle(overrides: Partial<VehicleSimState> = {}): VehicleSimState {
@@ -110,6 +115,56 @@ describe("Studio LIVE trip selection & Thu Duc cluster helpers", () => {
       "fb-01e",
       "fb-04",
     ]);
+  });
+
+  it("starts a cluster atomically via START_VEHICLES with a single STATE_UPDATE", () => {
+    const emitted: WorkerOutMessage[] = [];
+    const runtime = createSimWorkerRuntime((msg) => emitted.push(msg), {
+      initialSimulatedEpochMs: Date.parse("2026-12-03T02:00:00.000Z"),
+    });
+
+    const tripA = makeTrip({ tripId: "td-1", vehicleCode: "01", routeCode: "FB-01-IN" });
+    const tripB = makeTrip({ tripId: "td-2", vehicleCode: "02", routeCode: "FB-02-IN" });
+    const tripOther = makeTrip({ tripId: "other-1", vehicleCode: "09", routeCode: "FB-09-IN" });
+
+    runtime.handleMessage({
+      type: "SYNC_ACTIVE_TRIPS",
+      payload: {
+        dataSourceMode: "LIVE",
+        trips: [tripA, tripB, tripOther].map((trip) => ({
+          trip,
+          geometry: buildFallbackRouteGeometry(buildRouteKey(trip.stops), trip.stops),
+        })),
+      },
+    });
+    emitted.length = 0;
+
+    runtime.handleMessage({
+      type: "START_VEHICLES",
+      payload: { tripIds: ["td-1", "td-2"] },
+    });
+
+    expect(emitted).toHaveLength(1);
+    expect(emitted[0]?.type).toBe("STATE_UPDATE");
+    if (emitted[0]?.type === "STATE_UPDATE") {
+      const statusById = Object.fromEntries(
+        emitted[0].payload.vehicles.map((v) => [v.tripId, v.status]),
+      );
+      expect(statusById).toEqual({
+        "td-1": "RUNNING",
+        "td-2": "RUNNING",
+        "other-1": "IDLE",
+      });
+    }
+    runtime.dispose();
+  });
+
+  it("guards sim.worker.ts against Next.js client DefinePlugin typeof-window dead-code elimination", () => {
+    const workerSrc = readFileSync(
+      resolve(process.cwd(), "src/engine/sim.worker.ts"),
+      "utf8",
+    );
+    expect(workerSrc).not.toMatch(/typeof\s+window\s*===\s*["']undefined["']/);
   });
 });
 

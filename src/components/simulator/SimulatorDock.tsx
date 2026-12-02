@@ -478,6 +478,7 @@ export function SimulatorDock({
               schedulerStatus={schedulerStatus}
               logs={telemetryLogs}
               isLoadingLive={isLoadingLive}
+              liveError={liveError}
               liveFetchedAtIso={liveFetchedAtIso}
               dark
               onModeChange={onModeChange}

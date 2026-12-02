@@ -95,6 +95,16 @@ function EmbedContent() {
   >({});
 
   const resolvingKeysRef = useRef<Set<string>>(new Set());
+  const dynamicGeometriesRef = useRef<Readonly<Record<string, RouteGeometry>>>(dynamicGeometries);
+  dynamicGeometriesRef.current = dynamicGeometries;
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   // Reset local filter override / follow when query params change
   useEffect(() => {
@@ -108,35 +118,37 @@ function EmbedContent() {
     pollIntervalMs: 2000,
   });
 
-  // Resolve any unseen route geometries asynchronously via osrm.ts (all 29 known routes hit 0ms cache)
+  // Resolve unseen route geometries asynchronously without cancelling in-flight fetches on every 400ms/2s snapshot tick
   useEffect(() => {
-    if (!snapshot || snapshot.routes.length === 0) return;
+    const routes = snapshot?.routes;
+    if (!routes || routes.length === 0) return;
 
-    let cancelled = false;
-    for (const route of snapshot.routes) {
+    for (const route of routes) {
       if (route.stops.length < 2) continue;
       const routeKey = buildRouteKey(route.stops);
       if (getCachedRouteGeometry(routeKey)) continue;
-      if (dynamicGeometries[routeKey] || resolvingKeysRef.current.has(routeKey)) continue;
+      if (dynamicGeometriesRef.current[routeKey] || resolvingKeysRef.current.has(routeKey)) {
+        continue;
+      }
 
       resolvingKeysRef.current.add(routeKey);
       void resolveRouteGeometry(route.stops)
         .then((resolved) => {
-          if (cancelled || resolved.source === "fallback") return;
-          setDynamicGeometries((prev) => ({
-            ...prev,
-            [routeKey]: resolved,
-          }));
+          if (!isMountedRef.current || resolved.source === "fallback") return;
+          setDynamicGeometries((prev) =>
+            prev[routeKey] === resolved
+              ? prev
+              : {
+                  ...prev,
+                  [routeKey]: resolved,
+                },
+          );
         })
         .finally(() => {
           resolvingKeysRef.current.delete(routeKey);
         });
     }
-
-    return () => {
-      cancelled = true;
-    };
-  }, [snapshot, dynamicGeometries]);
+  }, [snapshot?.routes]);
 
   const allVehicles = useMemo(() => snapshot?.vehicles ?? [], [snapshot]);
   const allRoutes = useMemo(() => snapshot?.routes ?? [], [snapshot]);
@@ -287,6 +299,7 @@ function EmbedContent() {
           routes={mapRoutes}
           selectedTripId={primaryTripId}
           paddingLayout={EMBED_FIT_PADDING}
+          disableAutoFit={followEnabled}
         />
 
         <StopLayer stops={mapStops} />

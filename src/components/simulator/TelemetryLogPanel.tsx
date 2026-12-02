@@ -25,6 +25,7 @@ export interface TelemetryLogPanelProps {
   schedulerStatus: PingSchedulerStatus;
   logs: readonly TelemetryPingLogEntry[];
   isLoadingLive: boolean;
+  liveError?: string | null;
   liveFetchedAtIso: string | null;
   dark?: boolean;
   onModeChange: (mode: DataSourceMode) => void;
@@ -40,6 +41,7 @@ export function TelemetryLogPanel({
   schedulerStatus,
   logs,
   isLoadingLive,
+  liveError = null,
   liveFetchedAtIso,
   dark = true,
   onModeChange,
@@ -165,6 +167,40 @@ export function TelemetryLogPanel({
                   onClick={onResumeFromAuthBreaker}
                 >
                   Tiếp tục bắn ping
+                </Button>
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {/* Inline active-trips sync error banner when operator is on Telemetry tab */}
+      {dataSourceMode === "LIVE" && liveError && !schedulerStatus.pausedByAuthBreaker ? (
+        <div
+          role="alert"
+          className="rounded-xl border border-[#dc2626]/35 bg-[#dc2626]/12 p-3 text-xs leading-relaxed"
+        >
+          <div className="flex items-start gap-2">
+            <AlertTriangle
+              className="mt-0.5 h-4 w-4 shrink-0 text-status-critical"
+              strokeWidth={1.75}
+              aria-hidden="true"
+            />
+            <div className="min-w-0 flex-1">
+              <p className={`font-semibold ${dark ? "text-[#fca5a5]" : "text-status-critical"}`}>
+                Lỗi đồng bộ active-trips từ F-BUS
+              </p>
+              <p className={`mt-1 ${dark ? "text-slate-200" : "text-[#991b1b]"}`}>
+                {liveError}
+              </p>
+              <div className="mt-2">
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  dark={dark}
+                  onClick={() => onModeChange("MOCK")}
+                >
+                  Quay về Mock Thủ Đức
                 </Button>
               </div>
             </div>

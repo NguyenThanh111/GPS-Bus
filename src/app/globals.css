@@ -186,6 +186,12 @@
     top: 76px;
     right: 8px;
   }
+
+  @media (max-width: 767px) {
+    .gps-bus-workspace .maplibregl-ctrl-top-right {
+      top: 184px;
+    }
+  }
 }
 
 @keyframes gps-bus-shimmer {
