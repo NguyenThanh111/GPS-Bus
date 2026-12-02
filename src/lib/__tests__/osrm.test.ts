@@ -39,15 +39,25 @@ describe("Thu Duc canonical data & OSRM resolver", () => {
     });
 
     expect(resolveCanonicalLocationId("FPTU Campus")).toBe("LOC-FPTU");
+    expect(resolveCanonicalLocationId("FPTU Campus (Khu Công Nghệ Cao)")).toBe("LOC-FPTU");
     expect(resolveCanonicalLocationId("FPTU Trống Đồng")).toBe("LOC-FPTU");
+    expect(resolveCanonicalLocationId("Sảnh Trống Đồng")).toBe("LOC-FPTU");
     expect(resolveCanonicalLocationId("Đại học FPT")).toBe("LOC-FPTU");
+    expect(resolveCanonicalLocationId("Đại học FPT TP.HCM")).toBe("LOC-FPTU");
     expect(resolveCanonicalLocationId("KTX Khu A")).toBe("LOC-KTXA");
+    expect(resolveCanonicalLocationId("KTX Khu A ĐHQG HCM")).toBe("LOC-KTXA");
     expect(resolveCanonicalLocationId("Ký túc xá Khu B ĐHQG")).toBe("LOC-KTXB");
     expect(resolveCanonicalLocationId("Vinhomes")).toBe("LOC-VGP");
     expect(resolveCanonicalLocationId("Nga tu Thu Duc")).toBe("LOC-NTTD");
     expect(resolveCanonicalLocationId("Metro Suoi Tien")).toBe("LOC-MST");
     expect(resolveCanonicalLocationId("Metro Khu CNC")).toBe("LOC-MKCNC");
     expect(resolveCanonicalLocationId("Unknown Station")).toBeNull();
+
+    // Non-finite lat/lng must not produce "NaN,..." keys
+    expect(buildRouteKey([{ lat: Number.NaN, lng: 106.8, name: "Fallback Name" }])).toBe(
+      "Fallback Name",
+    );
+    expect(buildRouteKey([{ lat: Number.POSITIVE_INFINITY, lng: 106.8 }])).toBe("UNKNOWN");
   });
 
   it("creates 64-vertex meter-accurate GeoJSON polygons for all 3 Thu Duc hotspots", () => {
@@ -225,5 +235,215 @@ describe("Thu Duc canonical data & OSRM resolver", () => {
   it("never uses fs.writeFile at runtime for Vercel read-only filesystem safety", () => {
     const osrmSource = readFileSync(resolve(process.cwd(), "src/lib/osrm.ts"), "utf8");
     expect(osrmSource).not.toMatch(/node:fs|writeFile/);
+  });
+
+  it("handles browser localStorage persistence, corrupted payloads, and QuotaExceededError safely", async () => {
+    const store = new Map<string, string>();
+    let throwOnSet = false;
+
+    const fakeStorage = {
+      get length() {
+        return store.size;
+      },
+      key(index: number) {
+        return Array.from(store.keys())[index] ?? null;
+      },
+      getItem(key: string) {
+        return store.get(key) ?? null;
+      },
+      setItem(key: string, value: string) {
+        if (throwOnSet) {
+          throw new DOMException("Quota exceeded", "QuotaExceededError");
+        }
+        store.set(key, value);
+      },
+      removeItem(key: string) {
+        store.delete(key);
+      },
+    };
+
+    const originalWindow = (globalThis as { window?: unknown }).window;
+    Object.defineProperty(globalThis, "window", {
+      value: { localStorage: fakeStorage },
+      configurable: true,
+      writable: true,
+    });
+
+    try {
+      store.set("unrelated:key", "keep-me");
+      const stops = [
+        { locationId: "LS-A", lat: 10.85, lng: 106.78 },
+        { locationId: "LS-B", lat: 10.86, lng: 106.79 },
+      ];
+      const validFetch = vi.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({
+          code: "Ok",
+          waypoints: [
+            { location: [106.78, 10.85] },
+            { location: [106.79, 10.86] },
+          ],
+          routes: [
+            {
+              geometry: {
+                type: "LineString",
+                coordinates: [
+                  [106.78, 10.85],
+                  [106.785, 10.855],
+                  [106.79, 10.86],
+                ],
+              },
+            },
+          ],
+        }),
+      });
+
+      // Persists live route to localStorage
+      const first = await resolveRouteGeometry(stops, {
+        fetchImpl: validFetch as unknown as typeof fetch,
+      });
+      expect(first.source).toBe("osrm-live");
+      expect(store.has("gps-bus:osrm:v1:LS-A>LS-B")).toBe(true);
+
+      // Clear only memory? Use clearDynamicOsrmCache and re-seed localStorage to verify read path
+      const persistedPayload = store.get("gps-bus:osrm:v1:LS-A>LS-B")!;
+      clearDynamicOsrmCache();
+      expect(store.has("gps-bus:osrm:v1:LS-A>LS-B")).toBe(false);
+      expect(store.get("unrelated:key")).toBe("keep-me");
+
+      store.set("gps-bus:osrm:v1:LS-A>LS-B", persistedPayload);
+      const fromStorage = getCachedRouteGeometry("LS-A>LS-B");
+      expect(fromStorage?.source).toBe("osrm-live");
+      expect(fromStorage?.coordinates).toHaveLength(3);
+
+      // Rejects invalid JSON, null totalDistanceKm, out-of-bounds vertex index, and non-finite coords
+      clearDynamicOsrmCache();
+      const corruptPayloads = [
+        "{not-json",
+        JSON.stringify({
+          routeKey: "LS-A>LS-B",
+          coordinates: [
+            [106.78, 10.85],
+            [106.79, 10.86],
+          ],
+          stopVertexIndices: [0, 1],
+          stopDistancesKm: [0, 1],
+          totalDistanceKm: null,
+          source: "osrm-live",
+        }),
+        JSON.stringify({
+          routeKey: "LS-A>LS-B",
+          coordinates: [
+            [106.78, 10.85],
+            [106.79, 10.86],
+          ],
+          stopVertexIndices: [0, 99],
+          stopDistancesKm: [0, 1],
+          totalDistanceKm: 1,
+          source: "osrm-live",
+        }),
+        JSON.stringify({
+          routeKey: "LS-A>LS-B",
+          coordinates: [
+            [null, 10.85],
+            [106.79, 10.86],
+          ],
+          stopVertexIndices: [0, 1],
+          stopDistancesKm: [0, 1],
+          totalDistanceKm: 1,
+          source: "osrm-live",
+        }),
+      ];
+
+      for (const payload of corruptPayloads) {
+        store.set("gps-bus:osrm:v1:LS-A>LS-B", payload);
+        expect(getCachedRouteGeometry("LS-A>LS-B")).toBeNull();
+      }
+
+      // QuotaExceededError on write never throws or breaks route resolution
+      clearDynamicOsrmCache();
+      throwOnSet = true;
+      const quotaRes = await resolveRouteGeometry(stops, {
+        fetchImpl: validFetch as unknown as typeof fetch,
+      });
+      expect(quotaRes.source).toBe("osrm-live");
+      expect(quotaRes.coordinates).toHaveLength(3);
+    } finally {
+      clearDynamicOsrmCache();
+      if (originalWindow === undefined) {
+        delete (globalThis as { window?: unknown }).window;
+      } else {
+        Object.defineProperty(globalThis, "window", {
+          value: originalWindow,
+          configurable: true,
+          writable: true,
+        });
+      }
+    }
+  });
+
+  it("falls back on malformed OSRM coordinates and aligns out-and-back routes via OSRM legs", async () => {
+    const malformedStops = [
+      { locationId: "BAD-1", lat: 10.85, lng: 106.78 },
+      { locationId: "BAD-2", lat: 10.86, lng: 106.79 },
+    ];
+    const malformedRes = await resolveRouteGeometry(malformedStops, {
+      fetchImpl: vi.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({
+          code: "Ok",
+          routes: [
+            {
+              geometry: {
+                type: "LineString",
+                coordinates: [
+                  [Number.NaN, 10.85],
+                  [106.79, 10.86],
+                ],
+              },
+            },
+          ],
+        }),
+      }) as unknown as typeof fetch,
+    });
+    expect(malformedRes.source).toBe("fallback");
+
+    // Out-and-back route passing intermediate stop B twice; OSRM legs indicate B is on pass #2
+    const loopStops = [
+      { locationId: "LOOP-A", lat: 10.85, lng: 106.78 },
+      { locationId: "LOOP-B", lat: 10.85, lng: 106.79 },
+      { locationId: "LOOP-C", lat: 10.86, lng: 106.79 },
+    ];
+    const loopRes = await resolveRouteGeometry(loopStops, {
+      fetchImpl: vi.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({
+          code: "Ok",
+          waypoints: [
+            { location: [106.78, 10.85] },
+            { location: [106.79, 10.85] },
+            { location: [106.79, 10.86] },
+          ],
+          routes: [
+            {
+              legs: [{ distance: 3280 }, { distance: 1110 }],
+              geometry: {
+                type: "LineString",
+                coordinates: [
+                  [106.78, 10.85],
+                  [106.79, 10.85],
+                  [106.8, 10.85],
+                  [106.79, 10.85],
+                  [106.79, 10.86],
+                ],
+              },
+            },
+          ],
+        }),
+      }) as unknown as typeof fetch,
+    });
+    expect(loopRes.source).toBe("osrm-live");
+    expect(loopRes.stopVertexIndices).toEqual([0, 3, 4]);
+    expect(loopRes.stopDistancesKm[1]).toBeGreaterThan(3.0);
   });
 });
