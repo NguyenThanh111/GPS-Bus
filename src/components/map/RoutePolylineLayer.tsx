@@ -152,6 +152,51 @@ export function RoutePolylineLayer({
     const activeCasingColor = theme === "dark" ? "#0b1120" : "#ffffff";
     const beforeId = findRouteBeforeId(map);
 
+    const secondaryLineWidthExpr: maplibregl.ExpressionSpecification = [
+      "interpolate",
+      ["linear"],
+      ["zoom"],
+      11,
+      2.2,
+      14,
+      3.5,
+      17,
+      5.5,
+    ];
+    const activeCasingWidthExpr: maplibregl.ExpressionSpecification = [
+      "interpolate",
+      ["linear"],
+      ["zoom"],
+      11,
+      6.5,
+      14,
+      9.5,
+      17,
+      13,
+    ];
+    const activeCoreWidthExpr: maplibregl.ExpressionSpecification = [
+      "interpolate",
+      ["linear"],
+      ["zoom"],
+      11,
+      3.5,
+      14,
+      5.5,
+      17,
+      8,
+    ];
+    const activeArrowSizeExpr: maplibregl.ExpressionSpecification = [
+      "interpolate",
+      ["linear"],
+      ["zoom"],
+      11,
+      0.72,
+      14,
+      0.9,
+      17,
+      1.08,
+    ];
+
     if (!map.getLayer(ROUTES_SECONDARY_LAYER_ID)) {
       map.addLayer(
         {
@@ -165,7 +210,7 @@ export function RoutePolylineLayer({
           },
           paint: {
             "line-color": secondaryColor,
-            "line-width": 3.5,
+            "line-width": secondaryLineWidthExpr,
             "line-opacity": secondaryOpacity,
           },
         },
@@ -189,8 +234,8 @@ export function RoutePolylineLayer({
           },
           paint: {
             "line-color": activeCasingColor,
-            "line-width": 9,
-            "line-opacity": 0.92,
+            "line-width": activeCasingWidthExpr,
+            "line-opacity": 0.94,
           },
         },
         beforeId,
@@ -212,7 +257,7 @@ export function RoutePolylineLayer({
           },
           paint: {
             "line-color": "#f37021",
-            "line-width": 5,
+            "line-width": activeCoreWidthExpr,
             "line-opacity": 1,
           },
         },
@@ -231,7 +276,7 @@ export function RoutePolylineLayer({
             "symbol-placement": "line",
             "symbol-spacing": 88,
             "icon-image": ROUTE_ARROW_IMAGE_ID,
-            "icon-size": 0.9,
+            "icon-size": activeArrowSizeExpr,
             "icon-rotation-alignment": "map",
             "icon-allow-overlap": true,
             "icon-ignore-placement": true,

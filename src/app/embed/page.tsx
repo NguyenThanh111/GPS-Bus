@@ -28,6 +28,7 @@ import { useFleetEmbedSync } from "@/hooks/useFleetEmbedSync";
 import {
   buildFallbackRouteGeometry,
   getCachedRouteGeometry,
+  resolveAlignedStopCoord,
   resolveRouteGeometry,
 } from "@/lib/osrm";
 import { normalizePlannerStopId } from "@/lib/routePlanner";
@@ -198,8 +199,8 @@ function EmbedContent() {
     return allRoutes.filter((route) => visibleTripIds.has(route.tripId));
   }, [allRoutes, filteredVehicles, hasUrlFilter, ignoreFilter]);
 
-  const mapRoutes = useMemo<MapRouteRenderItem[]>(() => {
-    const items: MapRouteRenderItem[] = [];
+  const routeGeometriesByTripId = useMemo<ReadonlyMap<string, RouteGeometry>>(() => {
+    const map = new Map<string, RouteGeometry>();
     for (const route of visibleRoutes) {
       if (route.stops.length < 2) continue;
       const routeKey = buildRouteKey(route.stops);
@@ -207,8 +208,18 @@ function EmbedContent() {
         getCachedRouteGeometry(routeKey) ??
         dynamicGeometries[routeKey] ??
         buildFallbackRouteGeometry(routeKey, route.stops);
-
       if (geom.coordinates.length >= 2) {
+        map.set(route.tripId, geom);
+      }
+    }
+    return map;
+  }, [visibleRoutes, dynamicGeometries]);
+
+  const mapRoutes = useMemo<MapRouteRenderItem[]>(() => {
+    const items: MapRouteRenderItem[] = [];
+    for (const route of visibleRoutes) {
+      const geom = routeGeometriesByTripId.get(route.tripId);
+      if (geom && geom.coordinates.length >= 2) {
         items.push({
           tripId: route.tripId,
           routeCode: route.routeCode,
@@ -218,21 +229,32 @@ function EmbedContent() {
       }
     }
     return items;
-  }, [visibleRoutes, dynamicGeometries]);
+  }, [visibleRoutes, routeGeometriesByTripId]);
 
   const mapStops = useMemo<MapStopRenderItem[]>(() => {
     const byKey = new Map<string, MapStopRenderItem>();
+    const alignedKeys = new Set<string>();
 
     for (const route of visibleRoutes) {
-      for (const stop of route.stops) {
+      const geom = routeGeometriesByTripId.get(route.tripId);
+      const isAligned = Boolean(geom && geom.source !== "fallback" && geom.coordinates.length >= 2);
+      for (let i = 0; i < route.stops.length; i += 1) {
+        const stop = route.stops[i];
         const key = normalizePlannerStopId(stop.locationId, stop.name);
-        if (!key || byKey.has(key)) continue;
+        if (!key) continue;
+        if (byKey.has(key) && (!isAligned || alignedKeys.has(key))) continue;
+        if (isAligned) {
+          alignedKeys.add(key);
+        }
+        const coord = isAligned
+          ? resolveAlignedStopCoord(stop, i, geom)
+          : { lat: stop.lat, lng: stop.lng };
         byKey.set(key, {
           locationId: key,
           name: stop.name,
           kind: stop.kind,
-          lat: stop.lat,
-          lng: stop.lng,
+          lat: coord.lat,
+          lng: coord.lng,
           stopOrder: null,
           isSelected: false,
           isOnSelectedRoute: false,
@@ -245,15 +267,26 @@ function EmbedContent() {
       : null;
 
     if (primaryRoute) {
-      for (const stop of primaryRoute.stops) {
+      const primaryGeom = routeGeometriesByTripId.get(primaryRoute.tripId);
+      const hasPrimaryAlignedGeom = Boolean(
+        primaryGeom && primaryGeom.source !== "fallback" && primaryGeom.coordinates.length >= 2,
+      );
+      for (let i = 0; i < primaryRoute.stops.length; i += 1) {
+        const stop = primaryRoute.stops[i];
         const key = normalizePlannerStopId(stop.locationId, stop.name);
         if (!key) continue;
+        const existing = byKey.get(key);
+        const coord = hasPrimaryAlignedGeom
+          ? resolveAlignedStopCoord(stop, i, primaryGeom)
+          : existing
+            ? { lat: existing.lat, lng: existing.lng }
+            : { lat: stop.lat, lng: stop.lng };
         byKey.set(key, {
           locationId: key,
           name: stop.name,
           kind: stop.kind,
-          lat: stop.lat,
-          lng: stop.lng,
+          lat: coord.lat,
+          lng: coord.lng,
           stopOrder: stop.stopOrder,
           isSelected: false,
           isOnSelectedRoute: true,
@@ -262,7 +295,7 @@ function EmbedContent() {
     }
 
     return Array.from(byKey.values());
-  }, [visibleRoutes, primaryTripId]);
+  }, [visibleRoutes, primaryTripId, routeGeometriesByTripId]);
 
   const handleSelectVehicleOnMap = useCallback(
     (tripId: string | null) => {
@@ -306,6 +339,7 @@ function EmbedContent() {
 
         <BusMarkerLayer
           vehicles={filteredVehicles}
+          routeGeometries={routeGeometriesByTripId}
           selectedTripId={primaryTripId}
           followedTripId={followEnabled ? primaryTripId : null}
           onSelectVehicle={handleSelectVehicleOnMap}

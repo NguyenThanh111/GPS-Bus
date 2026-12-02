@@ -1,4 +1,7 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
+import { haversineKm, indexPolyline, samplePolylineAtKm } from "@/engine/polyline";
 import {
   interpolateHeadingDeg,
   MIN_INTERPOLATION_MS,
@@ -10,6 +13,7 @@ import {
   type VehicleInterpolationTrack,
 } from "@/hooks/useInterpolatedVehicles";
 import type { VehicleSimState } from "@/types/telemetry";
+import type { LngLatTuple, RouteGeometry } from "@/types/transit";
 
 function makeVehicle(overrides: Partial<VehicleSimState> = {}): VehicleSimState {
   return {
@@ -249,6 +253,229 @@ describe("useInterpolatedVehicles pure helpers", () => {
       syncVehicleInterpolationTracks(tracks, [makeVehicle({ tripId: "trip-1" })], 1100, false);
       expect(tracks.size).toBe(1);
       expect(tracks.has("trip-2")).toBe(false);
+    });
+  });
+
+  describe("polyline-locked curve & U-turn interpolation", () => {
+    function makeGeometry(coordinates: LngLatTuple[]): RouteGeometry {
+      const indexed = indexPolyline(coordinates);
+      return {
+        routeKey: "test-route",
+        coordinates,
+        stopVertexIndices: [0, coordinates.length - 1],
+        stopDistancesKm: [0, indexed.totalDistanceKm],
+        totalDistanceKm: indexed.totalDistanceKm,
+        source: "osrm-cache",
+      };
+    }
+
+    function distanceToPolylineMeters(
+      lat: number,
+      lng: number,
+      coordinates: readonly LngLatTuple[],
+    ): number {
+      const cosLat = Math.cos((lat * Math.PI) / 180);
+      let minMeters = Infinity;
+      for (let i = 0; i < coordinates.length - 1; i += 1) {
+        const [lngA, latA] = coordinates[i];
+        const [lngB, latB] = coordinates[i + 1];
+        const ax = lngA * cosLat;
+        const ay = latA;
+        const bx = lngB * cosLat;
+        const by = latB;
+        const px = lng * cosLat;
+        const py = lat;
+        const dx = bx - ax;
+        const dy = by - ay;
+        const lenSq = dx * dx + dy * dy;
+        const t = lenSq > 0 ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / lenSq)) : 0;
+        const projLat = latA + (latB - latA) * t;
+        const projLng = lngA + (lngB - lngA) * t;
+        const meters = haversineKm(lat, lng, projLat, projLng) * 1000;
+        if (meters < minMeters) minMeters = meters;
+      }
+      return minMeters;
+    }
+
+    it("stays 0.00m on a sharp 90° corner instead of cutting diagonally across buildings", () => {
+      // ~330m East then ~330m North
+      const coords: LngLatTuple[] = [
+        [106.808, 10.84],
+        [106.811, 10.84],
+        [106.811, 10.843],
+      ];
+      const geom = makeGeometry(coords);
+      const indexed = indexPolyline(coords);
+      const geometries = new Map<string, RouteGeometry>([["trip-1", geom]]);
+
+      const p0 = samplePolylineAtKm(indexed, 0.05);
+      const p1 = samplePolylineAtKm(indexed, indexed.totalDistanceKm - 0.05);
+
+      const tracks = new Map<string, VehicleInterpolationTrack>();
+      syncVehicleInterpolationTracks(
+        tracks,
+        [makeVehicle({ lat: p0.lat, lng: p0.lng, headingDeg: p0.headingDeg, progressKm: 0.05 })],
+        1000,
+        false,
+        geometries,
+      );
+      syncVehicleInterpolationTracks(
+        tracks,
+        [
+          makeVehicle({
+            lat: p1.lat,
+            lng: p1.lng,
+            headingDeg: p1.headingDeg,
+            progressKm: indexed.totalDistanceKm - 0.05,
+          }),
+        ],
+        2000,
+        false,
+        geometries,
+      );
+
+      // Verify linear fallback WOULD cut >100m off-road at midpoint
+      const linearMid = sampleInterpolatedVehicles(tracks, ["trip-1"], 2500, false).vehicles[0];
+      expect(distanceToPolylineMeters(linearMid.lat, linearMid.lng, coords)).toBeGreaterThan(100);
+
+      // Verify polyline-locked interpolation stays 0.00m on-road across every frame
+      for (const frac of [0.1, 0.25, 0.5, 0.75, 0.9]) {
+        const sampled = sampleInterpolatedVehicles(
+          tracks,
+          ["trip-1"],
+          2000 + 1000 * frac,
+          false,
+          geometries,
+        ).vehicles[0];
+        const expectedKm = 0.05 + (indexed.totalDistanceKm - 0.1) * frac;
+        const expected = samplePolylineAtKm(indexed, expectedKm);
+
+        expect(distanceToPolylineMeters(sampled.lat, sampled.lng, coords)).toBeLessThan(0.01);
+        expect(haversineKm(sampled.lat, sampled.lng, expected.lat, expected.lng) * 1000).toBeLessThan(
+          0.01,
+        );
+        expect(sampled.headingDeg).toBe(expected.headingDeg);
+      }
+    });
+
+    it("follows a 180° U-turn along the road without crossing the median", () => {
+      // 220m East -> 44m North U-turn -> 220m West
+      const coords: LngLatTuple[] = [
+        [106.808, 10.84],
+        [106.81, 10.84],
+        [106.81, 10.8404],
+        [106.808, 10.8404],
+      ];
+      const geom = makeGeometry(coords);
+      const indexed = indexPolyline(coords);
+      const geometries = new Map<string, RouteGeometry>([["trip-1", geom]]);
+
+      const startKm = 0.04;
+      const endKm = indexed.totalDistanceKm - 0.04;
+      const p0 = samplePolylineAtKm(indexed, startKm);
+      const p1 = samplePolylineAtKm(indexed, endKm);
+
+      const tracks = new Map<string, VehicleInterpolationTrack>();
+      syncVehicleInterpolationTracks(
+        tracks,
+        [makeVehicle({ lat: p0.lat, lng: p0.lng, headingDeg: p0.headingDeg, progressKm: startKm })],
+        1000,
+        false,
+        geometries,
+      );
+      syncVehicleInterpolationTracks(
+        tracks,
+        [makeVehicle({ lat: p1.lat, lng: p1.lng, headingDeg: p1.headingDeg, progressKm: endKm })],
+        2000,
+        false,
+        geometries,
+      );
+
+      // Midpoint at 50% MUST sit on the East turnaround apex (lng ~ 106.810), NOT cut straight across at lng ~ 106.8084
+      const mid = sampleInterpolatedVehicles(tracks, ["trip-1"], 2500, false, geometries).vehicles[0];
+      expect(distanceToPolylineMeters(mid.lat, mid.lng, coords)).toBeLessThan(0.01);
+      expect(mid.lng).toBeCloseTo(106.81, 4);
+
+      for (let step = 1; step < 10; step += 1) {
+        const sampled = sampleInterpolatedVehicles(
+          tracks,
+          ["trip-1"],
+          2000 + step * 100,
+          false,
+          geometries,
+        ).vehicles[0];
+        expect(distanceToPolylineMeters(sampled.lat, sampled.lng, coords)).toBeLessThan(0.01);
+      }
+    });
+
+    it("preserves continuous progressKm when a new tick arrives mid-flight", () => {
+      const coords: LngLatTuple[] = [
+        [106.808, 10.84],
+        [106.812, 10.84],
+      ];
+      const geom = makeGeometry(coords);
+      const indexed = indexPolyline(coords);
+      const geometries = new Map<string, RouteGeometry>([["trip-1", geom]]);
+
+      const tracks = new Map<string, VehicleInterpolationTrack>();
+      const p0 = samplePolylineAtKm(indexed, 0.05);
+      const p1 = samplePolylineAtKm(indexed, 0.25);
+      const p2 = samplePolylineAtKm(indexed, 0.4);
+
+      syncVehicleInterpolationTracks(
+        tracks,
+        [makeVehicle({ lat: p0.lat, lng: p0.lng, headingDeg: p0.headingDeg, progressKm: 0.05 })],
+        1000,
+        false,
+        geometries,
+      );
+      syncVehicleInterpolationTracks(
+        tracks,
+        [makeVehicle({ lat: p1.lat, lng: p1.lng, headingDeg: p1.headingDeg, progressKm: 0.25 })],
+        1200,
+        false,
+        geometries,
+      );
+      // New tick arrives halfway (100ms into 200ms glide -> currently at 0.15km, must NOT jump to 0.25km)
+      syncVehicleInterpolationTracks(
+        tracks,
+        [makeVehicle({ lat: p2.lat, lng: p2.lng, headingDeg: p2.headingDeg, progressKm: 0.4 })],
+        1300,
+        false,
+        geometries,
+      );
+
+      const track = tracks.get("trip-1");
+      expect(track?.from.progressKm).toBeCloseTo(0.15, 6);
+      const rightAfterSync = sampleInterpolatedVehicles(tracks, ["trip-1"], 1300, false, geometries)
+        .vehicles[0];
+      expect(rightAfterSync.progressKm).toBeCloseTo(0.15, 6);
+    });
+  });
+
+  describe("MapLibre marker positioning guardrails", () => {
+    it("enforces position: absolute; top: 0; left: 0 on .maplibregl-marker inside @layer components", () => {
+      const globalsCss = readFileSync(resolve(process.cwd(), "src/app/globals.css"), "utf8");
+      const componentsBlockIdx = globalsCss.indexOf("@layer components");
+      expect(componentsBlockIdx).toBeGreaterThanOrEqual(0);
+      const afterComponents = globalsCss.slice(componentsBlockIdx);
+      expect(afterComponents).toMatch(
+        /\.maplibregl-marker[\s\S]*?\{[\s\S]*?position:\s*absolute;[\s\S]*?top:\s*0;[\s\S]*?left:\s*0;/,
+      );
+    });
+
+    it("never puts relative/fixed/sticky/static/transform/transition-transform on BusMarkerLayer rootEl", () => {
+      const busMarkerSrc = readFileSync(
+        resolve(process.cwd(), "src/components/map/BusMarkerLayer.tsx"),
+        "utf8",
+      );
+      const classMatch = busMarkerSrc.match(/rootEl\.className\s*=\s*([\s\S]*?);/);
+      expect(classMatch).not.toBeNull();
+      const rootClassLiteral = classMatch?.[1] ?? "";
+      expect(rootClassLiteral).not.toMatch(/\b(relative|fixed|sticky|static|transform|transition-transform)\b/);
+      expect(busMarkerSrc).toMatch(/rootEl\.style\.position\s*=\s*"absolute"/);
+      expect(busMarkerSrc).toMatch(/rootEl\.style\.top\s*=\s*"0"/);
+      expect(busMarkerSrc).toMatch(/rootEl\.style\.left\s*=\s*"0"/);
     });
   });
 });

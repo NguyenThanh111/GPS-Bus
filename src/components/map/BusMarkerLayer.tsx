@@ -27,11 +27,13 @@ import {
   isVehicleOutOfFuel,
 } from "@/lib/routePlanner";
 import type { VehicleSimState } from "@/types/telemetry";
+import type { RouteGeometry } from "@/types/transit";
 
 export { isVehicleCongested, isVehicleLowFuel, isVehicleOutOfFuel };
 
 export interface BusMarkerLayerProps {
   vehicles: readonly VehicleSimState[];
+  routeGeometries?: ReadonlyMap<string, RouteGeometry>;
   selectedTripId?: string | null;
   followedTripId?: string | null;
   onSelectVehicle?: (tripId: string | null) => void;
@@ -49,6 +51,11 @@ interface MarkerHandle {
   svgRingCircle: SVGCircleElement;
   codePillEl: HTMLSpanElement;
   outOfFuelBadgeEl: HTMLSpanElement;
+  headingDeg: number;
+}
+
+function computeScreenHeadingDeg(worldHeadingDeg: number, map: maplibregl.Map): number {
+  return normalizeAngle360(worldHeadingDeg - map.getBearing());
 }
 
 function getMarkerPalette(
@@ -57,9 +64,12 @@ function getMarkerPalette(
   isFollowed: boolean,
   isDark: boolean,
 ): {
+  discFill: string;
   bodyFill: string;
+  bodyStroke: string;
   ringStroke: string;
   ringOpacity: string;
+  ringWidth: string;
   pillBg: string;
   pillText: string;
   pillBorder: string;
@@ -67,12 +77,17 @@ function getMarkerPalette(
   const outOfFuel = isVehicleOutOfFuel(vehicle);
   const lowFuel = isVehicleLowFuel(vehicle);
   const congested = isVehicleCongested(vehicle);
+  const discFill = isDark ? "#0f172a" : "#ffffff";
+  const bodyStroke = isDark ? "#0b1120" : "#ffffff";
 
   if (outOfFuel) {
     return {
+      discFill,
       bodyFill: "#dc2626",
+      bodyStroke,
       ringStroke: "#dc2626",
-      ringOpacity: "0.95",
+      ringOpacity: "1",
+      ringWidth: "2.4",
       pillBg: "#dc2626",
       pillText: "#ffffff",
       pillBorder: "#ffffff",
@@ -81,9 +96,12 @@ function getMarkerPalette(
 
   if (congested || lowFuel) {
     return {
+      discFill,
       bodyFill: "#f37021",
+      bodyStroke,
       ringStroke: "#dc2626",
-      ringOpacity: "0.95",
+      ringOpacity: "1",
+      ringWidth: "2.4",
       pillBg: isDark ? "#0f172a" : "#ffffff",
       pillText: isDark ? "#fca5a5" : "#dc2626",
       pillBorder: "#dc2626",
@@ -92,9 +110,12 @@ function getMarkerPalette(
 
   if (vehicle.status === "PAUSED" || vehicle.status === "DWELLING") {
     return {
+      discFill,
       bodyFill: "#d97706",
+      bodyStroke,
       ringStroke: isSelected || isFollowed ? "#f37021" : "#d97706",
-      ringOpacity: isSelected || isFollowed ? "0.95" : "0.7",
+      ringOpacity: isSelected || isFollowed ? "1" : "0.85",
+      ringWidth: isSelected || isFollowed ? "2.4" : "2",
       pillBg: isDark ? "#0f172a" : "#ffffff",
       pillText: isDark ? "#f8fafc" : "#0f172a",
       pillBorder: isSelected || isFollowed ? "#f37021" : "#d97706",
@@ -103,9 +124,12 @@ function getMarkerPalette(
 
   if (vehicle.status === "IDLE" || vehicle.status === "COMPLETED") {
     return {
+      discFill,
       bodyFill: "#64748b",
+      bodyStroke,
       ringStroke: isSelected || isFollowed ? "#f37021" : "#64748b",
-      ringOpacity: isSelected || isFollowed ? "0.9" : "0.45",
+      ringOpacity: isSelected || isFollowed ? "0.95" : "0.55",
+      ringWidth: isSelected || isFollowed ? "2.4" : "1.8",
       pillBg: isDark ? "#0f172a" : "#ffffff",
       pillText: isDark ? "#cbd5e1" : "#475569",
       pillBorder: isSelected || isFollowed ? "#f37021" : "#94a3b8",
@@ -113,30 +137,48 @@ function getMarkerPalette(
   }
 
   return {
+    discFill,
     bodyFill: "#f37021",
-    ringStroke: isSelected || isFollowed ? "#f37021" : "#ffffff",
-    ringOpacity: isSelected || isFollowed ? "0.95" : "0.9",
+    bodyStroke,
+    ringStroke: isSelected || isFollowed ? "#f37021" : isDark ? "#f8fafc" : "#0f172a",
+    ringOpacity: isSelected || isFollowed ? "1" : isDark ? "0.65" : "0.24",
+    ringWidth: isSelected || isFollowed ? "2.4" : "1.8",
     pillBg: isSelected || isFollowed ? "#f37021" : isDark ? "#0f172a" : "#ffffff",
     pillText: isSelected || isFollowed ? "#ffffff" : isDark ? "#f8fafc" : "#0f172a",
     pillBorder: isSelected || isFollowed ? "#ffffff" : "#f37021",
   };
 }
 
-function createBusMarkerDom(tripId: string, onClick: (id: string) => void): Omit<MarkerHandle, "marker"> {
-  // CRITICAL: Outer rootEl is owned by MapLibre translate(). NEVER set transform/transition-transform on rootEl.
+function createBusMarkerDom(
+  tripId: string,
+  onClick: (id: string) => void,
+): Omit<MarkerHandle, "marker" | "headingDeg"> {
+  // CRITICAL: Outer rootEl is owned by MapLibre translate().
+  // NEVER apply relative/static/sticky/fixed or transform/transition-transform to rootEl.
   const rootEl = document.createElement("button");
   rootEl.type = "button";
+  rootEl.dataset.busMarker = "true";
+  rootEl.dataset.tripId = tripId;
+  rootEl.style.position = "absolute";
+  rootEl.style.top = "0";
+  rootEl.style.left = "0";
+  rootEl.style.width = "44px";
+  rootEl.style.height = "44px";
   rootEl.className =
-    "group relative flex h-11 w-11 cursor-pointer items-center justify-center border-0 bg-transparent p-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fpt-orange";
+    "group block h-11 w-11 cursor-pointer border-0 bg-transparent p-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fpt-orange";
   rootEl.addEventListener("click", (event) => {
     event.stopPropagation();
     onClick(tripId);
   });
 
+  // Inner positioning wrapper isolates local anchoring & flex centering from MapLibre's root box
+  const innerEl = document.createElement("span");
+  innerEl.className = "relative flex h-11 w-11 items-center justify-center";
+
   // Floating horizontal 0deg badge stack positioned above the bus so the bus SVG stays centered on the road polyline
   const badgeStackEl = document.createElement("span");
   badgeStackEl.className =
-    "pointer-events-none absolute bottom-full mb-0.5 flex flex-col items-center gap-0.5";
+    "pointer-events-none absolute bottom-full left-1/2 mb-0.5 flex -translate-x-1/2 flex-col items-center gap-0.5";
 
   // Horizontal out-of-fuel label shown strictly when fuel === 0%
   const outOfFuelBadgeEl = document.createElement("span");
@@ -145,15 +187,15 @@ function createBusMarkerDom(tripId: string, onClick: (id: string) => void): Omit
   outOfFuelBadgeEl.textContent = "Hết xăng (0%)";
   badgeStackEl.appendChild(outOfFuelBadgeEl);
 
-  // Horizontal vehicleCode pill (strictly 0deg regardless of bus heading)
+  // Horizontal vehicleCode pill (strictly 0deg regardless of bus heading or map rotation)
   const codePillEl = document.createElement("span");
   codePillEl.className =
-    "block max-w-28 truncate rounded-full border px-2 py-0.5 font-mono text-[11px] font-semibold leading-none tabular-nums shadow-sm";
+    "block max-w-28 truncate rounded-full border px-2 py-0.5 font-mono text-[11px] font-semibold leading-none tracking-tight tabular-nums shadow-[0_2px_6px_rgba(15,23,42,0.18)]";
   badgeStackEl.appendChild(codePillEl);
 
-  rootEl.appendChild(badgeStackEl);
+  innerEl.appendChild(badgeStackEl);
 
-  // Inner rotator ONLY rotates the directional bus SVG
+  // Inner rotator ONLY rotates the directional bus SVG around its exact (18, 18) geometric center
   const rotatorEl = document.createElement("div");
   rotatorEl.className = "pointer-events-none flex h-9 w-9 items-center justify-center";
   rotatorEl.style.willChange = "transform";
@@ -164,37 +206,50 @@ function createBusMarkerDom(tripId: string, onClick: (id: string) => void): Omit
   svg.setAttribute("width", "36");
   svg.setAttribute("height", "36");
   svg.setAttribute("aria-hidden", "true");
+  svg.style.filter = "drop-shadow(0 1px 2px rgba(15, 23, 42, 0.24))";
 
+  // Swiss cartographic contrast puck centered strictly at (18, 18) for clean separation over #f37021 tracks
   const svgRingCircle = document.createElementNS(svgNs, "circle");
   svgRingCircle.setAttribute("cx", "18");
   svgRingCircle.setAttribute("cy", "18");
-  svgRingCircle.setAttribute("r", "15");
-  svgRingCircle.setAttribute("fill", "rgba(15, 23, 42, 0.14)");
-  svgRingCircle.setAttribute("stroke", "#ffffff");
-  svgRingCircle.setAttribute("stroke-width", "2.5");
+  svgRingCircle.setAttribute("r", "14.5");
+  svgRingCircle.setAttribute("fill", "#ffffff");
+  svgRingCircle.setAttribute("stroke", "#0f172a");
+  svgRingCircle.setAttribute("stroke-opacity", "0.24");
+  svgRingCircle.setAttribute("stroke-width", "1.8");
   svg.appendChild(svgRingCircle);
 
-  // Directional top-down shuttle body pointing North (0deg)
+  // Top-down directional shuttle hull pointing North (0deg), geometrically centered at (18, 18) (y: 6..30, x: 12.5..23.5)
   const svgBodyPath = document.createElementNS(svgNs, "path");
   svgBodyPath.setAttribute(
     "d",
-    "M18 5 L24 12 L24 27 C24 28.65 22.65 30 21 30 L15 30 C13.35 30 12 28.65 12 27 L12 12 Z",
+    "M18 6 L23.5 11.8 L23.5 27.2 C23.5 28.75 22.25 30 20.7 30 L15.3 30 C13.75 30 12.5 28.75 12.5 27.2 L12.5 11.8 Z",
   );
   svgBodyPath.setAttribute("fill", "#f37021");
   svgBodyPath.setAttribute("stroke", "#ffffff");
-  svgBodyPath.setAttribute("stroke-width", "1.6");
+  svgBodyPath.setAttribute("stroke-width", "1.2");
   svgBodyPath.setAttribute("stroke-linejoin", "round");
   svg.appendChild(svgBodyPath);
 
-  // Windshield & directional nose cue
+  // Panoramic windshield & directional nose cue
   const windshield = document.createElementNS(svgNs, "path");
-  windshield.setAttribute("d", "M14.5 13 L21.5 13 L20.5 17.5 L15.5 17.5 Z");
+  windshield.setAttribute("d", "M14.3 13 L21.7 13 L20.8 17.4 L15.2 17.4 Z");
   windshield.setAttribute("fill", "#0f172a");
-  windshield.setAttribute("fill-opacity", "0.78");
+  windshield.setAttribute("fill-opacity", "0.82");
   svg.appendChild(windshield);
 
+  const rearBar = document.createElementNS(svgNs, "rect");
+  rearBar.setAttribute("x", "14.6");
+  rearBar.setAttribute("y", "25.2");
+  rearBar.setAttribute("width", "6.8");
+  rearBar.setAttribute("height", "2.2");
+  rearBar.setAttribute("rx", "1.1");
+  rearBar.setAttribute("fill", "#ffffff");
+  rearBar.setAttribute("fill-opacity", "0.45");
+  svg.appendChild(rearBar);
+
   const noseChevron = document.createElementNS(svgNs, "path");
-  noseChevron.setAttribute("d", "M15.5 10.5 L18 7.5 L20.5 10.5");
+  noseChevron.setAttribute("d", "M15.8 10.7 L18 8.1 L20.2 10.7");
   noseChevron.setAttribute("fill", "none");
   noseChevron.setAttribute("stroke", "#ffffff");
   noseChevron.setAttribute("stroke-width", "1.6");
@@ -203,7 +258,8 @@ function createBusMarkerDom(tripId: string, onClick: (id: string) => void): Omit
   svg.appendChild(noseChevron);
 
   rotatorEl.appendChild(svg);
-  rootEl.appendChild(rotatorEl);
+  innerEl.appendChild(rotatorEl);
+  rootEl.appendChild(innerEl);
 
   return {
     rootEl,
@@ -254,6 +310,7 @@ function getVehicleStatusLabelVi(vehicle: VehicleSimState): {
 
 export function BusMarkerLayer({
   vehicles,
+  routeGeometries,
   selectedTripId,
   followedTripId = null,
   onSelectVehicle,
@@ -299,6 +356,7 @@ export function BusMarkerLayer({
       const isFollowed = followedTripIdRef.current === vehicle.tripId;
       const palette = getMarkerPalette(vehicle, isSelected, isFollowed, isDarkRef.current);
 
+      handle.rootEl.dataset.vehicleCode = vehicle.vehicleCode;
       handle.rootEl.setAttribute(
         "aria-label",
         `Xe ${vehicle.vehicleCode} tuyến ${vehicle.routeCode}, tốc độ ${vehicle.speedKmh.toFixed(1)} km/h`,
@@ -318,8 +376,11 @@ export function BusMarkerLayer({
       }
 
       handle.svgBodyPath.setAttribute("fill", palette.bodyFill);
+      handle.svgBodyPath.setAttribute("stroke", palette.bodyStroke);
+      handle.svgRingCircle.setAttribute("fill", palette.discFill);
       handle.svgRingCircle.setAttribute("stroke", palette.ringStroke);
       handle.svgRingCircle.setAttribute("stroke-opacity", palette.ringOpacity);
+      handle.svgRingCircle.setAttribute("stroke-width", palette.ringWidth);
     },
     [],
   );
@@ -333,8 +394,9 @@ export function BusMarkerLayer({
         const vehicle = interpolated[i];
         const handle = markersRef.current.get(vehicle.tripId);
         if (handle) {
+          handle.headingDeg = vehicle.headingDeg;
           handle.marker.setLngLat([vehicle.lng, vehicle.lat]);
-          handle.rotatorEl.style.transform = `rotate(${vehicle.headingDeg.toFixed(2)}deg)`;
+          handle.rotatorEl.style.transform = `rotate(${computeScreenHeadingDeg(vehicle.headingDeg, map).toFixed(2)}deg)`;
         }
 
         if (followedTripIdRef.current === vehicle.tripId) {
@@ -349,10 +411,11 @@ export function BusMarkerLayer({
     [map],
   );
 
-  // Drive 60fps interpolation via pure hook
+  // Drive 60fps polyline-locked interpolation via pure hook
   useInterpolatedVehicles(vehicles, {
     onFrame: handleInterpolatedFrame,
     emitReactState: false,
+    routeGeometries,
   });
 
   // Sync MapLibre Marker lifecycles and visual status badges whenever fleet/selection/theme changes
@@ -371,8 +434,8 @@ export function BusMarkerLayer({
         })
           .setLngLat([vehicle.lng, vehicle.lat])
           .addTo(map);
-        dom.rotatorEl.style.transform = `rotate(${vehicle.headingDeg.toFixed(2)}deg)`;
-        handle = { ...dom, marker };
+        dom.rotatorEl.style.transform = `rotate(${computeScreenHeadingDeg(vehicle.headingDeg, map).toFixed(2)}deg)`;
+        handle = { ...dom, marker, headingDeg: vehicle.headingDeg };
         markersRef.current.set(vehicle.tripId, handle);
       }
       applyMarkerAppearance(handle, vehicle);
@@ -385,6 +448,24 @@ export function BusMarkerLayer({
       }
     }
   }, [map, vehicles, activeSelectedTripId, followedTripId, isDark, handleMarkerClick, applyMarkerAppearance]);
+
+  // Keep directional bus nose aligned to street geometry when user rotates map via compass
+  useEffect(() => {
+    if (!map) return;
+
+    const handleMapRotate = () => {
+      const bearing = map.getBearing();
+      for (const handle of markersRef.current.values()) {
+        const screenHeading = normalizeAngle360(handle.headingDeg - bearing);
+        handle.rotatorEl.style.transform = `rotate(${screenHeading.toFixed(2)}deg)`;
+      }
+    };
+
+    map.on("rotate", handleMapRotate);
+    return () => {
+      map.off("rotate", handleMapRotate);
+    };
+  }, [map]);
 
   // Clean up all markers when MapCanvas unmounts
   useEffect(() => {

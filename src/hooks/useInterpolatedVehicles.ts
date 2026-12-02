@@ -1,13 +1,47 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { haversineKm } from "@/engine/polyline";
+import {
+  haversineKm,
+  indexPolyline,
+  samplePolylineAtKm,
+  type IndexedPolyline,
+  type PolylineSample,
+} from "@/engine/polyline";
 import type { VehicleSimState } from "@/types/telemetry";
+import type { RouteGeometry } from "@/types/transit";
 
 export const DEFAULT_INTERPOLATION_MS = 100;
 export const MIN_INTERPOLATION_MS = 60;
 export const MAX_INTERPOLATION_MS = 2100;
 export const MAX_INTERPOLATION_JUMP_KM = 1.5;
+
+const indexedPolylineCache = new WeakMap<RouteGeometry, IndexedPolyline>();
+const scratchPolylineSample: PolylineSample = {
+  lat: 0,
+  lng: 0,
+  headingDeg: 0,
+  clampedKm: 0,
+};
+
+function getIndexedPolylineForTrip(
+  tripId: string,
+  routeGeometries?: ReadonlyMap<string, RouteGeometry>,
+): IndexedPolyline | null {
+  const geometry = routeGeometries?.get(tripId);
+  if (!geometry || geometry.coordinates.length < 2) return null;
+
+  let indexed = indexedPolylineCache.get(geometry);
+  if (!indexed) {
+    try {
+      indexed = indexPolyline(geometry.coordinates);
+      indexedPolylineCache.set(geometry, indexed);
+    } catch {
+      return null;
+    }
+  }
+  return indexed;
+}
 
 export interface VehiclePose {
   lat: number;
@@ -38,6 +72,12 @@ export interface UseInterpolatedVehiclesOptions {
   onFrame?: (vehicles: readonly InterpolatedVehicle[]) => void;
   /** Set false when consuming exclusively via `onFrame` to avoid React re-renders. */
   emitReactState?: boolean;
+  /**
+   * Optional resolved route geometries keyed by `tripId`. When available, 60fps
+   * interpolation advances along `IndexedPolyline` (`progressKm`) instead of
+   * linearly interpolating `(lat, lng)` so vehicles stay locked to road curves/U-turns.
+   */
+  routeGeometries?: ReadonlyMap<string, RouteGeometry>;
 }
 
 export function normalizeAngle360(deg: number): number {
@@ -92,12 +132,14 @@ function sampleTrackPoseAt(
   track: VehicleInterpolationTrack,
   nowMs: number,
   reducedMotion: boolean,
-): { lat: number; lng: number; headingDeg: number; active: boolean } {
+  indexed: IndexedPolyline | null = null,
+): { lat: number; lng: number; headingDeg: number; progressKm: number; active: boolean } {
   if (reducedMotion || track.snapped || track.durationMs <= 0) {
     return {
       lat: track.to.lat,
       lng: track.to.lng,
       headingDeg: normalizeAngle360(track.to.headingDeg),
+      progressKm: track.to.progressKm,
       active: false,
     };
   }
@@ -108,15 +150,34 @@ function sampleTrackPoseAt(
       lat: track.to.lat,
       lng: track.to.lng,
       headingDeg: normalizeAngle360(track.to.headingDeg),
+      progressKm: track.to.progressKm,
       active: false,
     };
   }
 
   const alpha = elapsed <= 0 ? 0 : elapsed / track.durationMs;
+  const hasFiniteProgress =
+    Number.isFinite(track.from.progressKm) && Number.isFinite(track.to.progressKm);
+  const lerpedKm = hasFiniteProgress
+    ? track.from.progressKm + (track.to.progressKm - track.from.progressKm) * alpha
+    : track.to.progressKm;
+
+  if (indexed && hasFiniteProgress && track.to.progressKm >= track.from.progressKm) {
+    samplePolylineAtKm(indexed, lerpedKm, scratchPolylineSample);
+    return {
+      lat: scratchPolylineSample.lat,
+      lng: scratchPolylineSample.lng,
+      headingDeg: normalizeAngle360(scratchPolylineSample.headingDeg),
+      progressKm: lerpedKm,
+      active: true,
+    };
+  }
+
   return {
     lat: track.from.lat + (track.to.lat - track.from.lat) * alpha,
     lng: track.from.lng + (track.to.lng - track.from.lng) * alpha,
     headingDeg: interpolateHeadingDeg(track.from.headingDeg, track.to.headingDeg, alpha),
+    progressKm: lerpedKm,
     active: true,
   };
 }
@@ -136,6 +197,7 @@ export function syncVehicleInterpolationTracks(
   vehicles: readonly VehicleSimState[],
   nowMs: number,
   reducedMotion: boolean,
+  routeGeometries?: ReadonlyMap<string, RouteGeometry>,
 ): void {
   const activeIds = new Set<string>();
 
@@ -185,7 +247,8 @@ export function syncVehicleInterpolationTracks(
       continue;
     }
 
-    const currentSample = sampleTrackPoseAt(existing, nowMs, false);
+    const indexed = getIndexedPolylineForTrip(next.tripId, routeGeometries);
+    const currentSample = sampleTrackPoseAt(existing, nowMs, false, indexed);
     const observedIntervalMs = nowMs - existing.lastReceivedMs;
     const durationMs =
       observedIntervalMs > 0
@@ -197,7 +260,7 @@ export function syncVehicleInterpolationTracks(
         lat: currentSample.lat,
         lng: currentSample.lng,
         headingDeg: currentSample.headingDeg,
-        progressKm: existing.to.progressKm,
+        progressKm: currentSample.progressKm,
       },
       to: nextPose,
       state: next,
@@ -220,15 +283,18 @@ export function sampleInterpolatedVehicles(
   orderedTripIds: readonly string[],
   nowMs: number,
   reducedMotion: boolean,
+  routeGeometries?: ReadonlyMap<string, RouteGeometry>,
 ): { vehicles: InterpolatedVehicle[]; hasActiveAnimation: boolean } {
   const result: InterpolatedVehicle[] = [];
   let hasActiveAnimation = false;
 
   for (let i = 0; i < orderedTripIds.length; i += 1) {
-    const track = tracks.get(orderedTripIds[i]);
+    const tripId = orderedTripIds[i];
+    const track = tracks.get(tripId);
     if (!track) continue;
 
-    const sampled = sampleTrackPoseAt(track, nowMs, reducedMotion);
+    const indexed = getIndexedPolylineForTrip(tripId, routeGeometries);
+    const sampled = sampleTrackPoseAt(track, nowMs, reducedMotion, indexed);
     if (sampled.active) {
       hasActiveAnimation = true;
     }
@@ -238,6 +304,7 @@ export function sampleInterpolatedVehicles(
       lat: sampled.lat,
       lng: sampled.lng,
       headingDeg: sampled.headingDeg,
+      progressKm: sampled.progressKm,
       snapped: track.snapped,
     });
   }
@@ -256,11 +323,13 @@ export function useInterpolatedVehicles(
   vehicles: readonly VehicleSimState[],
   options: UseInterpolatedVehiclesOptions = {},
 ): InterpolatedVehicle[] {
-  const { onFrame, emitReactState = !onFrame } = options;
+  const { onFrame, emitReactState = !onFrame, routeGeometries } = options;
   const tracksRef = useRef<Map<string, VehicleInterpolationTrack>>(new Map());
   const orderedIdsRef = useRef<string[]>([]);
   const onFrameRef = useRef(onFrame);
   onFrameRef.current = onFrame;
+  const routeGeometriesRef = useRef(routeGeometries);
+  routeGeometriesRef.current = routeGeometries;
 
   const [reducedMotion, setReducedMotion] = useState<boolean>(readPrefersReducedMotion);
   const [rendered, setRendered] = useState<InterpolatedVehicle[]>(() =>
@@ -281,7 +350,13 @@ export function useInterpolatedVehicles(
   useEffect(() => {
     const nowMs = typeof performance !== "undefined" ? performance.now() : Date.now();
     orderedIdsRef.current = vehicles.map((vehicle) => vehicle.tripId);
-    syncVehicleInterpolationTracks(tracksRef.current, vehicles, nowMs, reducedMotion);
+    syncVehicleInterpolationTracks(
+      tracksRef.current,
+      vehicles,
+      nowMs,
+      reducedMotion,
+      routeGeometriesRef.current,
+    );
 
     let rafId: number | null = null;
 
@@ -291,6 +366,7 @@ export function useInterpolatedVehicles(
         orderedIdsRef.current,
         frameNowMs,
         reducedMotion,
+        routeGeometriesRef.current,
       );
       onFrameRef.current?.(sampled);
       if (emitReactState) {

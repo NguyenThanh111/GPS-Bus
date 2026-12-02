@@ -48,6 +48,15 @@
 }
 
 @layer components {
+  /* Guardrail: maplibre-gl.css is imported into @layer base; keep MapLibre overlay containers strictly absolute so Tailwind utilities/layers never push markers into document flow */
+  .maplibregl-marker,
+  .maplibregl-popup,
+  .maplibregl-canvas {
+    position: absolute;
+    top: 0;
+    left: 0;
+  }
+
   .liquid-glass {
     background-color: rgba(255, 255, 255, 0.86);
     -webkit-backdrop-filter: blur(16px);
