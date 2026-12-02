@@ -65,10 +65,10 @@ describe("PingScheduler resilience", () => {
       fetchImpl: fetchMock as unknown as typeof fetch,
     });
 
-    // Tick 1: starts trip-A (hangs >2s) and trip-B (resolves immediately on microtask)
+    // Tick 1: starts trip-A (hangs >2s) and trip-B (resolves immediately)
     const tick1 = scheduler.dispatchBatch([makePing("trip-A", "01"), makePing("trip-B", "02")]);
-    await Promise.resolve();
-    await Promise.resolve();
+    // Yield a macrotask so trip-B's Response.text() body drain settles while trip-A stays in-flight
+    await new Promise((resolve) => setTimeout(resolve, 0));
 
     // Tick 2 while trip-A is STILL in-flight and trip-B already settled: trip-A skipped, trip-B dispatches normally
     const tick2Results = await scheduler.dispatchBatch([
@@ -271,5 +271,135 @@ describe("PingScheduler resilience", () => {
     expect(scheduler.getLastKnownTrips()?.trips).toHaveLength(1);
     expect(syncedHistory).toEqual([1]);
     expect(syncErrors).toHaveLength(2);
+  });
+
+  it("aborts hung fetches via client timeout, discards stale 401 after updateCredentials, preserves fleet on malformed 200, pauses 30s refresh under auth breaker, and surfaces upstreamStatus 204", async () => {
+    // 1) Client-side abort timeout releases inFlight lock on hung TCP connections
+    const hangingFetch = vi.fn(
+      (_url: string, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => {
+            reject(new DOMException("Aborted", "AbortError"));
+          });
+        }),
+    );
+
+    const timeoutScheduler = new PingScheduler({
+      initialMode: "LIVE",
+      pingTimeoutMs: 25,
+      activeTripsTimeoutMs: 25,
+      fetchImpl: hangingFetch as unknown as typeof fetch,
+    });
+
+    const hungPing = await timeoutScheduler.dispatchSinglePing(makePing("trip-hung", "01"));
+    expect(hungPing.skipped).toBe(false);
+    expect(hungPing.entry?.ok).toBe(false);
+    expect(hungPing.entry?.error).toContain("Timeout");
+    expect(timeoutScheduler.getStatus().inFlightTripIds).toEqual([]);
+
+    const hungTrips = await timeoutScheduler.refreshActiveTrips();
+    expect(hungTrips.ok).toBe(false);
+    expect(hungTrips.preservedFleet).toBe(true);
+
+    // 2) updateCredentials invalidates & aborts stale in-flight 401 so it never poisons the new key
+    let resolveOldPing!: (res: Response) => void;
+    let oldSignalAborted = false;
+    const credFetch = vi.fn((_url: string, init?: RequestInit) => {
+      init?.signal?.addEventListener("abort", () => {
+        oldSignalAborted = true;
+      });
+      return new Promise<Response>((resolve) => {
+        resolveOldPing = resolve;
+      });
+    });
+
+    const credScheduler = new PingScheduler({
+      initialMode: "LIVE",
+      telemetryKey: "old-bad-key",
+      fetchImpl: credFetch as unknown as typeof fetch,
+    });
+
+    const oldPingPromise = credScheduler.dispatchSinglePing(makePing("trip-cred", "01"));
+    credScheduler.updateCredentials({ telemetryKey: "fresh-valid-key" });
+    expect(oldSignalAborted).toBe(true);
+
+    resolveOldPing(new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401 }));
+    const oldResult = await oldPingPromise;
+    expect(oldResult).toEqual({
+      tripId: "trip-cred",
+      skipped: true,
+      reason: "stale-epoch",
+    });
+    expect(credScheduler.getStatus().consecutiveAuthFailures).toBe(0);
+    expect(credScheduler.getStatus().lastError).toBeNull();
+
+    // 3) Malformed HTTP 200 JSON missing `trips` array preserves active fleet instead of wiping to []
+    const syncedHistory: number[] = [];
+    let reqIdx = 0;
+    const malformedFetch = vi.fn().mockImplementation((url: string) => {
+      if (url.includes("ping")) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ ok: true, upstreamStatus: 204, data: null }), {
+            status: 200,
+          }),
+        );
+      }
+      reqIdx += 1;
+      if (reqIdx === 1) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              trips: [{ tripId: "live-1", vehicleCode: "01" }],
+              allTrips: [{ tripId: "live-1", vehicleCode: "01" }],
+              fetchedAtIso: "2026-12-03T00:00:00Z",
+            }),
+            { status: 200 },
+          ),
+        );
+      }
+      return Promise.resolve(
+        new Response(JSON.stringify({ message: "unexpected proxy body" }), { status: 200 }),
+      );
+    });
+
+    const malformedScheduler = new PingScheduler({
+      initialMode: "LIVE",
+      fetchImpl: malformedFetch as unknown as typeof fetch,
+      onTripsSynced: (payload) => syncedHistory.push(payload.trips.length),
+    });
+
+    const initialSync = await malformedScheduler.refreshActiveTrips();
+    expect(initialSync.ok).toBe(true);
+    expect(syncedHistory).toEqual([1]);
+
+    const bad200 = await malformedScheduler.refreshActiveTrips();
+    expect(bad200.ok).toBe(false);
+    expect(bad200.preservedFleet).toBe(true);
+    expect(malformedScheduler.getLastKnownTrips()?.trips).toHaveLength(1);
+    expect(syncedHistory).toEqual([1]);
+
+    // 4) BFF upstreamStatus 204 is surfaced accurately in ping log entries
+    const ok204 = await malformedScheduler.dispatchSinglePing(makePing("live-1", "01"));
+    expect(ok204.entry?.ok).toBe(true);
+    expect(ok204.entry?.httpStatus).toBe(204);
+
+    // 5) Background active-trips refresh timer pauses while auth breaker is tripped
+    vi.useFakeTimers();
+    const auth401Fetch = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ error: "Invalid key" }), { status: 401 }),
+    );
+    const breakerScheduler = new PingScheduler({
+      initialMode: "LIVE",
+      activeTripsRefreshMs: 5000,
+      fetchImpl: auth401Fetch as unknown as typeof fetch,
+    });
+    for (let i = 0; i < AUTH_CIRCUIT_BREAKER_THRESHOLD; i += 1) {
+      await breakerScheduler.dispatchSinglePing(makePing("trip-breaker"));
+    }
+    expect(breakerScheduler.getStatus().pausedByAuthBreaker).toBe(true);
+    breakerScheduler.start();
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(auth401Fetch).toHaveBeenCalledTimes(AUTH_CIRCUIT_BREAKER_THRESHOLD);
+    breakerScheduler.dispose();
   });
 });

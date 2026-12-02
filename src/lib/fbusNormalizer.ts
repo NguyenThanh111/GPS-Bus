@@ -85,11 +85,14 @@ function isAllowedHost(url: URL, nodeEnv: string): boolean {
   if (url.protocol === "https:") {
     for (const suffix of ALLOWED_HTTPS_SUFFIXES) {
       if (host.endsWith(suffix) && host.length > suffix.length) {
-        return true;
+        const prefix = host.slice(0, -suffix.length);
+        if (/^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/.test(prefix) && !prefix.includes("..")) {
+          return true;
+        }
       }
     }
   }
-  if (nodeEnv !== "production" && DEV_LOCAL_HOSTS.has(host)) {
+  if (url.protocol === "http:" && nodeEnv !== "production" && DEV_LOCAL_HOSTS.has(host)) {
     return true;
   }
   return false;
@@ -101,10 +104,11 @@ export function validateFbusBaseUrl(
   options: BaseUrlValidationOptions = {},
 ): BaseUrlValidationResult {
   const nodeEnv = options.nodeEnv ?? process.env.NODE_ENV ?? "development";
+  const envConfigured = process.env.FBUS_API_BASE_URL?.trim();
   const configuredRaw =
     options.configuredBaseUrl !== undefined
       ? options.configuredBaseUrl
-      : (process.env.FBUS_API_BASE_URL ?? DEFAULT_FBUS_API_BASE_URL);
+      : envConfigured || DEFAULT_FBUS_API_BASE_URL;
 
   const configuredParsed = configuredRaw ? parseCleanHttpUrl(configuredRaw) : null;
   const normalizedConfigured = configuredParsed
@@ -168,7 +172,11 @@ export function resolveFbusRequestTarget(
     return validation;
   }
 
-  const overrideKey = options.overrideTelemetryKey?.trim() ?? "";
+  const rawOverrideKey = options.overrideTelemetryKey ?? "";
+  if (/[\r\n]/.test(rawOverrideKey)) {
+    return { ok: false, error: "X-Telemetry-Key không được chứa ký tự xuống dòng." };
+  }
+  const overrideKey = rawOverrideKey.trim();
   const serverKey =
     options.serverTelemetryKey !== undefined
       ? (options.serverTelemetryKey?.trim() ?? "")
@@ -465,9 +473,9 @@ export function validateTelemetryPingPayload(raw: unknown): PingValidationResult
   if (
     typeof currentStopOrder !== "number" ||
     !Number.isInteger(currentStopOrder) ||
-    currentStopOrder < 0
+    currentStopOrder < 1
   ) {
-    return { ok: false, error: "Trường currentStopOrder không hợp lệ (cần số nguyên >= 0)." };
+    return { ok: false, error: "Trường currentStopOrder không hợp lệ (cần số nguyên >= 1)." };
   }
 
   const headingDeg = obj.headingDeg;
@@ -487,10 +495,10 @@ export function validateTelemetryPingPayload(raw: unknown): PingValidationResult
       vehicleCode,
       lat,
       lng,
-      speedKmh,
-      fuelLevelPct,
+      speedKmh: speedKmh === 0 ? 0 : speedKmh,
+      fuelLevelPct: fuelLevelPct === 0 ? 0 : fuelLevelPct,
       currentStopOrder,
-      headingDeg,
+      headingDeg: headingDeg === 0 ? 0 : headingDeg,
     },
   };
 }

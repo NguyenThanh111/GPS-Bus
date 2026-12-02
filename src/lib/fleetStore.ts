@@ -113,7 +113,11 @@ export function validateFleetSnapshotPayload(
   }
 
   const obj = raw as Record<string, unknown>;
-  if (typeof obj.simulatedTimeIso !== "string" || !obj.simulatedTimeIso.trim()) {
+  if (
+    typeof obj.simulatedTimeIso !== "string" ||
+    !obj.simulatedTimeIso.trim() ||
+    !Number.isFinite(Date.parse(obj.simulatedTimeIso))
+  ) {
     return { ok: false, error: "Thiếu simulatedTimeIso hợp lệ." };
   }
   if (obj.timeScale !== 1 && obj.timeScale !== 5 && obj.timeScale !== 10) {
@@ -131,7 +135,11 @@ export function validateFleetSnapshotPayload(
   if (!Array.isArray(obj.vehicles)) {
     return { ok: false, error: "Trường vehicles phải là mảng." };
   }
-  if (typeof obj.updatedAtIso !== "string" || !obj.updatedAtIso.trim()) {
+  if (
+    typeof obj.updatedAtIso !== "string" ||
+    !obj.updatedAtIso.trim() ||
+    !Number.isFinite(Date.parse(obj.updatedAtIso))
+  ) {
     return { ok: false, error: "Thiếu updatedAtIso hợp lệ." };
   }
   if (obj.writerId !== undefined && typeof obj.writerId !== "string") {
@@ -319,6 +327,17 @@ export async function writeFleetSnapshot(
   globalThis.__gpsBusFleetSnapshot = nextRecord;
 
   if (redis) {
+    // If the preceding read in this same request already degraded (timeout/auth/quota), avoid doubling latency
+    if (current.degraded) {
+      return {
+        ok: true,
+        status: 200,
+        storage: "memory",
+        degraded: true,
+        snapshot: stampedSnapshot,
+      };
+    }
+
     try {
       await withTimeout(
         redis.set(FLEET_SNAPSHOT_REDIS_KEY, nextRecord, { ex: FLEET_SNAPSHOT_TTL_SEC }),
