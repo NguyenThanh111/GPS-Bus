@@ -193,6 +193,31 @@ describe("routeCongestion", () => {
       expect(computeHotspotKmIntervals(indexed, farHotspot)).toEqual([]);
       expect(computeHotspotKmIntervals(indexed, [])).toEqual([]);
     });
+
+    it("ignores zero, negative, or non-finite hotspot radii/coordinates and freezes cached intervals", () => {
+      const coords: LngLatTuple[] = [
+        [106.8, 10.85],
+        [106.82, 10.85],
+      ];
+      const indexed = indexPolyline(coords);
+
+      const invalidHotspots: TrafficHotspot[] = [
+        { id: "HS-ZERO", name: "Zero", lat: 10.85, lng: 106.8, radiusMeters: 0, congestedSpeedKmh: 8 },
+        { id: "HS-NEG", name: "Neg", lat: 10.85, lng: 106.81, radiusMeters: -100, congestedSpeedKmh: 8 },
+        { id: "HS-NAN", name: "NaN", lat: Number.NaN, lng: 106.8, radiusMeters: 500, congestedSpeedKmh: 8 },
+      ];
+      const invalidResult = computeHotspotKmIntervals(indexed, invalidHotspots);
+      expect(invalidResult).toEqual([]);
+      expect(Object.isFrozen(invalidResult)).toBe(true);
+
+      const validHotspot: TrafficHotspot[] = [
+        { id: "HS-OK", name: "Ok", lat: 10.85, lng: 106.81, radiusMeters: 300, congestedSpeedKmh: 8 },
+      ];
+      const cached = computeHotspotKmIntervals(indexed, validHotspot);
+      expect(cached).toHaveLength(1);
+      expect(Object.isFrozen(cached)).toBe(true);
+      expect(Object.isFrozen(cached[0])).toBe(true);
+    });
   });
 
   describe("buildCongestedRouteFeatures", () => {
@@ -363,6 +388,77 @@ describe("routeCongestion", () => {
         isRushHour: false,
       });
       expect(outOfFuelFc.features).toEqual([]);
+    });
+
+    it("rescales vehicle jam position when fallback straight-line polyline is shorter than vehicle OSRM totalDistanceKm", () => {
+      // Fallback straight-line corridor ~3.28 km East while vehicle OSRM totalDistanceKm is 10 km
+      const fallbackCoords: LngLatTuple[] = [
+        [106.8, 10.85],
+        [106.83, 10.85],
+      ];
+      const fallbackIndexed = indexPolyline(fallbackCoords);
+
+      // Bus is at 50% of its 10 km OSRM route -> progressKm = 5.0 (> 3.28 km fallback length!),
+      // physically located midway along the corridor at lng = 106.815, lat = 10.85
+      const fc = buildCongestedRouteFeatures({
+        routes: [{ tripId: "trip-fallback", coordinates: fallbackCoords }],
+        vehicles: [
+          createTestVehicle({
+            tripId: "trip-fallback",
+            lat: 10.85,
+            lng: 106.815,
+            progressKm: 5.0,
+            totalDistanceKm: 10.0,
+            status: "RUNNING",
+            manualTrafficJam: true,
+          }),
+        ],
+        isRushHour: false,
+        selectedTripId: "trip-fallback",
+      });
+
+      expect(fc.features).toHaveLength(1);
+      const segCoords = fc.features[0].geometry.coordinates as LngLatTuple[];
+      const midSegCoord = segCoords[Math.floor(segCoords.length / 2)];
+      // Without rescaling, clampedProgress would pin the jam to the eastern terminal (~106.83).
+      // With rescaling, the jam stays centered around the bus's midway corridor position (~106.815..106.82).
+      expect(midSegCoord[0]).toBeGreaterThan(106.813);
+      expect(midSegCoord[0]).toBeLessThan(106.822);
+      expect(indexPolyline(segCoords).totalDistanceKm).toBeCloseTo(
+        Math.min(fallbackIndexed.totalDistanceKm, fallbackIndexed.totalDistanceKm * 0.5 + VEHICLE_JAM_AHEAD_KM) -
+          Math.max(0, fallbackIndexed.totalDistanceKm * 0.5 - VEHICLE_JAM_BEHIND_KM),
+        2,
+      );
+    });
+
+    it("handles multiple congested vehicles on the same tripId (merges nearby, keeps distant separate) and skips malformed coordinates", () => {
+      const coords: LngLatTuple[] = [
+        [106.8, 10.85],
+        [106.85, 10.85], // ~5.46 km East
+      ];
+
+      const fc = buildCongestedRouteFeatures({
+        routes: [
+          { tripId: "trip-multi", coordinates: coords },
+          {
+            tripId: "trip-bad",
+            coordinates: [
+              [Number.NaN, 10.85],
+              [106.81, 10.85],
+            ],
+          },
+        ],
+        vehicles: [
+          createTestVehicle({ tripId: "trip-multi", progressKm: 0.5, totalDistanceKm: 5.46, manualTrafficJam: true }),
+          createTestVehicle({ tripId: "trip-multi", progressKm: 0.9, totalDistanceKm: 5.46, manualTrafficJam: true }), // overlaps first
+          createTestVehicle({ tripId: "trip-multi", progressKm: 4.0, totalDistanceKm: 5.46, manualTrafficJam: true }), // separate
+          createTestVehicle({ tripId: "trip-bad", progressKm: 0.5, manualTrafficJam: true }),
+        ],
+        isRushHour: false,
+      });
+
+      expect(fc.features).toHaveLength(2);
+      expect(fc.features.every((f) => f.properties.tripId === "trip-multi")).toBe(true);
     });
   });
 });

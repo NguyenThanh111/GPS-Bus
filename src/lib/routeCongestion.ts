@@ -88,6 +88,14 @@ function isPointInAnyHotspot(
 ): boolean {
   for (let i = 0; i < hotspots.length; i += 1) {
     const hotspot = hotspots[i];
+    if (
+      !Number.isFinite(hotspot.lat) ||
+      !Number.isFinite(hotspot.lng) ||
+      !Number.isFinite(hotspot.radiusMeters) ||
+      hotspot.radiusMeters <= 0
+    ) {
+      continue;
+    }
     if (haversineKm(lat, lng, hotspot.lat, hotspot.lng) * 1000 <= hotspot.radiusMeters) {
       return true;
     }
@@ -301,7 +309,11 @@ export function computeHotspotKmIntervals(
     }
 
     computed = mergeKmIntervals(rawIntervals);
+    for (let i = 0; i < computed.length; i += 1) {
+      Object.freeze(computed[i]);
+    }
   }
+  Object.freeze(computed);
 
   if (!byHotspots) {
     byHotspots = new WeakMap<readonly TrafficHotspot[], KmInterval[]>();
@@ -310,6 +322,45 @@ export function computeHotspotKmIntervals(
   byHotspots.set(hotspots, computed);
 
   return computed;
+}
+
+const POLYLINE_LENGTH_MISMATCH_KM = 0.2;
+const POLYLINE_POSE_MISMATCH_KM = 0.15;
+const POLYLINE_SCALED_IMPROVEMENT_KM = 0.05;
+
+function resolveVehicleProgressOnPolylineKm(
+  vehicle: VehicleSimState,
+  indexed: IndexedPolyline,
+): number {
+  const totalKm = indexed.totalDistanceKm;
+  const clampedRaw = Math.max(0, Math.min(totalKm, vehicle.progressKm));
+
+  // Guard against fallback-vs-OSRM arc-length mismatch (e.g. /embed before OSRM resolves):
+  // rescale only when totalDistanceKm disagrees and scaled progress matches actual GPS better.
+  if (
+    Number.isFinite(vehicle.totalDistanceKm) &&
+    vehicle.totalDistanceKm > 0 &&
+    Math.abs(vehicle.totalDistanceKm - totalKm) > POLYLINE_LENGTH_MISMATCH_KM &&
+    Number.isFinite(vehicle.lat) &&
+    Number.isFinite(vehicle.lng)
+  ) {
+    const scaled = Math.max(
+      0,
+      Math.min(totalKm, (vehicle.progressKm / vehicle.totalDistanceKm) * totalKm),
+    );
+    const rawPose = samplePolylineAtKm(indexed, clampedRaw);
+    const scaledPose = samplePolylineAtKm(indexed, scaled);
+    const rawDistKm = haversineKm(rawPose.lat, rawPose.lng, vehicle.lat, vehicle.lng);
+    const scaledDistKm = haversineKm(scaledPose.lat, scaledPose.lng, vehicle.lat, vehicle.lng);
+    if (
+      rawDistKm > POLYLINE_POSE_MISMATCH_KM &&
+      scaledDistKm + POLYLINE_SCALED_IMPROVEMENT_KM < rawDistKm
+    ) {
+      return scaled;
+    }
+  }
+
+  return clampedRaw;
 }
 
 function shouldHighlightVehicleCongestion(vehicle: VehicleSimState): boolean {
@@ -375,7 +426,7 @@ export function buildCongestedRouteFeatures(
     if (tripVehicles) {
       const totalKm = indexed.totalDistanceKm;
       for (let v = 0; v < tripVehicles.length; v += 1) {
-        const clampedProgress = Math.max(0, Math.min(totalKm, tripVehicles[v].progressKm));
+        const clampedProgress = resolveVehicleProgressOnPolylineKm(tripVehicles[v], indexed);
         rawIntervals.push({
           startKm: Math.max(0, clampedProgress - VEHICLE_JAM_BEHIND_KM),
           endKm: Math.min(totalKm, clampedProgress + VEHICLE_JAM_AHEAD_KM),

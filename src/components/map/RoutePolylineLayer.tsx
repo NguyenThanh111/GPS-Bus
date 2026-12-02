@@ -67,6 +67,7 @@ const STOP_LAYER_ANCHOR_IDS = [
   "gps-bus-stops-metro-ring",
   "gps-bus-stops-circle",
   "gps-bus-stops-order",
+  "gps-bus-stops-label",
 ] as const;
 
 const STOP_INTERACTIVE_LAYER_IDS = [
@@ -565,6 +566,7 @@ export function RoutePolylineLayer({
     ];
 
     const handleRouteClick = (event: maplibregl.MapLayerMouseEvent) => {
+      if (!onSelectRouteRef.current) return;
       if (event.originalEvent && event.originalEvent === lastHandledEvent) return;
 
       const activeStopLayers = STOP_INTERACTIVE_LAYER_IDS.filter((id) =>
@@ -588,15 +590,26 @@ export function RoutePolylineLayer({
         if (event.originalEvent) {
           lastHandledEvent = event.originalEvent;
         }
-        onSelectRouteRef.current?.(tripId);
+        onSelectRouteRef.current(tripId);
       }
     };
 
     const handleMouseEnter = () => {
+      if (!onSelectRouteRef.current) return;
       map.getCanvas().style.cursor = "pointer";
     };
 
-    const handleMouseLeave = () => {
+    const handleMouseLeave = (event: maplibregl.MapLayerMouseEvent) => {
+      if (!onSelectRouteRef.current) return;
+      const cursorLayers = [...interactiveIds, ...STOP_INTERACTIVE_LAYER_IDS].filter((id) =>
+        Boolean(map.getLayer(id)),
+      );
+      if (
+        cursorLayers.length > 0 &&
+        map.queryRenderedFeatures(event.point, { layers: cursorLayers }).length > 0
+      ) {
+        return;
+      }
       map.getCanvas().style.cursor = "";
     };
 

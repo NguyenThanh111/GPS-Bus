@@ -31,6 +31,8 @@ const ABOVE_HOTSPOT_LAYER_IDS = [
   "gps-bus-stops-campus-halo",
   "gps-bus-stops-metro-ring",
   "gps-bus-stops-circle",
+  "gps-bus-stops-order",
+  "gps-bus-stops-label",
 ] as const;
 
 function findHotspotBeforeId(map: maplibregl.Map): string | undefined {
