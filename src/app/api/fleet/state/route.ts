@@ -13,6 +13,24 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     request?.nextUrl?.searchParams?.get("source")?.trim().toLowerCase() === "live";
   const result = await readFleetSnapshot();
 
+  // When `?source=live` is requested without shared Upstash Redis, per-Lambda RAM (`memory`)
+  // diverges across serverless instances and causes vehicles to rubber-band backward/forward.
+  // Always read the shared F-BUS PostgreSQL live-fleet endpoint first in that case.
+  if (preferLive && result.storage !== "redis") {
+    const fbusFallback = await fetchFbusLiveFallbackSnapshot();
+    if (fbusFallback) {
+      return NextResponse.json(
+        {
+          snapshot: fbusFallback,
+          storage: "fbus-live",
+          degraded: result.degraded,
+          fetchedAtIso: new Date().toISOString(),
+        },
+        { status: 200, headers: NO_STORE_HEADERS },
+      );
+    }
+  }
+
   if (result.snapshot && (!preferLive || result.snapshot.dataSourceMode === "LIVE")) {
     return NextResponse.json(
       {

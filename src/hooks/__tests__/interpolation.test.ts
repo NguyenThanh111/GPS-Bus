@@ -568,6 +568,45 @@ describe("useInterpolatedVehicles pure helpers", () => {
       const osrmMid = sampleInterpolatedVehicles(tracks, ["trip-1"], 1650, false, osrmMap).vehicles[0];
       expect(distanceToPolylineMeters(osrmMid.lat, osrmMid.lng, osrmCoords)).toBeLessThan(0.01);
     });
+
+    it("glides smoothly without snapping when live backend polls provide underestimated Haversine progressKm along an OSRM curve", () => {
+      // Curved L-shaped OSRM road (~660m total) where straight-line stop distance is shorter than OSRM arc length
+      const coords: LngLatTuple[] = [
+        [106.808, 10.84],
+        [106.811, 10.84],
+        [106.811, 10.843],
+      ];
+      const geom = makeGeometry(coords);
+      const indexed = indexPolyline(coords);
+      const geometries = new Map<string, RouteGeometry>([["trip-1", geom]]);
+
+      const p1 = samplePolylineAtKm(indexed, 0.45);
+      const p2 = samplePolylineAtKm(indexed, 0.55);
+
+      const tracks = new Map<string, VehicleInterpolationTrack>();
+      // Backend reports underestimated Haversine progressKm (0.25 -> 0.30) while real (lat, lng) lies on the OSRM curve at 0.45 -> 0.55
+      syncVehicleInterpolationTracks(
+        tracks,
+        [makeVehicle({ lat: p1.lat, lng: p1.lng, headingDeg: p1.headingDeg, progressKm: 0.25 })],
+        1000,
+        false,
+        geometries,
+      );
+      syncVehicleInterpolationTracks(
+        tracks,
+        [makeVehicle({ lat: p2.lat, lng: p2.lng, headingDeg: p2.headingDeg, progressKm: 0.3 })],
+        2500,
+        false,
+        geometries,
+      );
+
+      // Must smoothly interpolate (NOT snap every poll!) and stay 0.00m locked onto the road
+      const mid = sampleInterpolatedVehicles(tracks, ["trip-1"], 3250, false, geometries);
+      expect(mid.hasActiveAnimation).toBe(true);
+      expect(mid.vehicles[0].snapped).toBe(false);
+      expect(distanceToPolylineMeters(mid.vehicles[0].lat, mid.vehicles[0].lng, coords)).toBeLessThan(0.01);
+      expect(mid.vehicles[0].progressKm).toBeCloseTo(0.5, 2);
+    });
   });
 
   describe("MapLibre marker positioning guardrails", () => {

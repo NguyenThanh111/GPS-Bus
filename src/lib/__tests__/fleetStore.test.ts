@@ -6,6 +6,7 @@ import {
   BROADCAST_FRESHNESS_WINDOW_MS,
   createFleetSyncController,
   FLEET_POLL_INTERVAL_MS,
+  guardMonotonicHttpSnapshot,
   IDLE_HEARTBEAT_INTERVAL_MS,
   type BroadcastChannelLike,
 } from "@/hooks/useFleetEmbedSync";
@@ -531,5 +532,38 @@ describe("fleetStore, /api/fleet/state & useFleetEmbedSync", () => {
     expect(takeoverSuccess).toBe(true);
     expect(writerFetch).toHaveBeenCalledTimes(2);
     writer.dispose();
+  });
+
+  it("blocks stale backward HTTP snapshots from rewinding buses while still allowing genuine Auto-Loop wraps", () => {
+    const forward = makeSnapshot({ status: "RUNNING" });
+    forward.vehicles[0].progressKm = 2.4;
+    forward.vehicles[0].lat = 10.844;
+    forward.vehicles[0].lng = 106.812;
+    forward.vehicles[0].headingDeg = 90;
+
+    // Stale Lambda response arrives 120m behind forward pose
+    const staleBackward = makeSnapshot({ status: "RUNNING" });
+    staleBackward.vehicles[0].progressKm = 2.28;
+    staleBackward.vehicles[0].lat = 10.844;
+    staleBackward.vehicles[0].lng = 106.8109;
+    staleBackward.vehicles[0].headingDeg = 90;
+
+    const guarded = guardMonotonicHttpSnapshot(forward, staleBackward);
+    expect(guarded.vehicles[0].progressKm).toBe(2.4);
+    expect(guarded.vehicles[0].lng).toBe(106.812);
+
+    // Genuine Auto-Loop wrap from near-terminal (14.2/14.6 km) back to 0.0 km MUST be allowed
+    const nearEnd = makeSnapshot({ status: "RUNNING" });
+    nearEnd.vehicles[0].progressKm = 14.2;
+    nearEnd.vehicles[0].totalDistanceKm = 14.6;
+
+    const wrapped = makeSnapshot({ status: "RUNNING" });
+    wrapped.vehicles[0].progressKm = 0.05;
+    wrapped.vehicles[0].lat = 10.84;
+    wrapped.vehicles[0].lng = 106.8;
+
+    const guardedWrap = guardMonotonicHttpSnapshot(nearEnd, wrapped);
+    expect(guardedWrap.vehicles[0].progressKm).toBe(0.05);
+    expect(guardedWrap.vehicles[0].lat).toBe(10.84);
   });
 });

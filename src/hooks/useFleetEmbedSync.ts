@@ -1,7 +1,90 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { FleetSnapshot } from "@/types/telemetry";
+import type { FleetSnapshot, VehicleSimState } from "@/types/telemetry";
+
+const METERS_PER_DEG_LAT = 111_320;
+const DEG_TO_RAD = Math.PI / 180;
+const MAX_STALE_REWIND_KM = 0.8;
+
+/**
+ * Prevents out-of-order / stale serverless HTTP polls from snapping buses backward and
+ * replaying an already-watched road segment, while still permitting genuine Auto-Loop wraps
+ * (near end-of-route -> start-of-route) and manual restarts.
+ */
+export function guardMonotonicHttpSnapshot(
+  prevSnapshot: FleetSnapshot | null,
+  incomingSnapshot: FleetSnapshot,
+): FleetSnapshot {
+  if (
+    !prevSnapshot ||
+    prevSnapshot.dataSourceMode !== incomingSnapshot.dataSourceMode ||
+    prevSnapshot.vehicles.length === 0 ||
+    incomingSnapshot.vehicles.length === 0
+  ) {
+    return incomingSnapshot;
+  }
+
+  const prevByTripId = new Map<string, VehicleSimState>();
+  for (let i = 0; i < prevSnapshot.vehicles.length; i += 1) {
+    const v = prevSnapshot.vehicles[i];
+    prevByTripId.set(v.tripId, v);
+  }
+
+  let anyClamped = false;
+  const nextVehicles = incomingSnapshot.vehicles.map((next) => {
+    const prev = prevByTripId.get(next.tripId);
+    if (!prev) return next;
+
+    // Allow genuine Auto-Loop wrap (near terminal -> back to km 0) or manual reset to IDLE
+    const isGenuineLoopWrap =
+      next.progressKm <= 0.25 &&
+      prev.totalDistanceKm > 0.5 &&
+      prev.progressKm >= prev.totalDistanceKm * 0.6;
+    const isManualReset = next.status === "IDLE" && prev.status !== "IDLE";
+    if (isGenuineLoopWrap || isManualReset) {
+      return next;
+    }
+
+    const backKm = prev.progressKm - next.progressKm;
+    const dNorthM = (next.lat - prev.lat) * METERS_PER_DEG_LAT;
+    const cosLat = Math.max(0.1, Math.cos(prev.lat * DEG_TO_RAD));
+    const dEastM = (next.lng - prev.lng) * METERS_PER_DEG_LAT * cosLat;
+    const distM = Math.hypot(dEastM, dNorthM);
+    const headingRad = prev.headingDeg * DEG_TO_RAD;
+    const longitudinalM =
+      dEastM * Math.sin(headingRad) + dNorthM * Math.cos(headingRad);
+
+    const progressRewound = backKm > 0.002 && backKm < MAX_STALE_REWIND_KM;
+    const spatiallyRewound =
+      distM > 2 && distM < MAX_STALE_REWIND_KM * 1000 && longitudinalM < -2;
+
+    if (progressRewound || spatiallyRewound) {
+      anyClamped = true;
+      return {
+        ...next,
+        lat: prev.lat,
+        lng: prev.lng,
+        headingDeg: prev.headingDeg,
+        progressKm: prev.progressKm,
+        currentStopOrder: prev.currentStopOrder,
+        nextStopName: prev.nextStopName,
+        etaToNextStopSec: prev.etaToNextStopSec,
+      };
+    }
+
+    return next;
+  });
+
+  if (!anyClamped) {
+    return incomingSnapshot;
+  }
+
+  return {
+    ...incomingSnapshot,
+    vehicles: nextVehicles,
+  };
+}
 
 export const FLEET_BROADCAST_CHANNEL = "gps-bus-fleet";
 export const FLEET_POLL_INTERVAL_MS = 2000;
@@ -274,8 +357,9 @@ export function createFleetSyncController(
       }
 
       if (body.snapshot) {
+        const monotonicSnapshot = guardMonotonicHttpSnapshot(state.snapshot, body.snapshot);
         updateState({
-          snapshot: body.snapshot,
+          snapshot: monotonicSnapshot,
           transport: "http",
           lastSyncedAtMs: nowMs(),
         });
