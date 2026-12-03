@@ -541,7 +541,21 @@ function EmbedContent() {
     return effectiveAlightStop - primaryVehicle.currentStopOrder;
   }, [primaryVehicle, effectiveAlightStop]);
 
-  const motionChannel = useVehicleMotionChannel(filteredVehicles, routeGeometriesByTripId);
+  const motionChannel = useVehicleMotionChannel(filteredVehicles, routeGeometriesByTripId, {
+    getZoom: () => mapRef.current?.getZoom() ?? 15.2,
+  });
+  const motionChannelRef = useRef(motionChannel);
+  motionChannelRef.current = motionChannel;
+
+  const handleMapReadyWithSpacing = useCallback(
+    (map: maplibregl.Map) => {
+      handleMapReady(map);
+      map.on("zoom", () => {
+        motionChannelRef.current.reemitLatest();
+      });
+    },
+    [handleMapReady],
+  );
 
   return (
     <main className="relative h-[100dvh] w-full overflow-hidden">
@@ -551,7 +565,7 @@ function EmbedContent() {
         initialZoom={initialFollow ? 15.2 : 12.6}
         initialPitch={initialViewMode === "3d" ? (initialFollow ? 48 : 20) : 0}
         showNavigationControl={false}
-        onMapReady={handleMapReady}
+        onMapReady={handleMapReadyWithSpacing}
       >
         <Buildings3DLayer enabled={is3D} />
 
