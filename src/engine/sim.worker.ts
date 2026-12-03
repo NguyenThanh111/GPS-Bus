@@ -203,6 +203,9 @@ if (isDedicatedWorkerScope) {
   const runtime = createSimWorkerRuntime((message) => workerSelf.postMessage(message), {
     enableTrafficLights: true,
     autoSchedule: true,
+    realWorldMode: true,
+    autoLoop: false,
+    timeScale: 1,
   });
   workerSelf.addEventListener("message", (event) => {
     if (event?.data && typeof event.data === "object" && "type" in event.data) {

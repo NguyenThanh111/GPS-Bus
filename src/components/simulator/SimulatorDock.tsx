@@ -6,15 +6,9 @@ import {
   Bus,
   ChevronDown,
   Clock,
-  MapPin,
-  Pause,
-  Play,
   Radio,
   RefreshCw,
-  Repeat,
-  RotateCcw,
   ShieldAlert,
-  SlidersHorizontal,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { MapTheme } from "@/components/map/MapCanvas";
@@ -94,12 +88,9 @@ export function SimulatorDock({
   onActiveTabChange,
   vehicles,
   dataSourceMode,
-  autoLoop,
-  autoSchedule = true,
   isLoadingLive,
   liveError,
   liveFetchedAtIso,
-  thuDucTripCount,
   thuDucTripIds,
   liveTripsByVehicleCode,
   telemetryLogs,
@@ -109,13 +100,6 @@ export function SimulatorDock({
   activeWriterConflict,
   selectedTripId,
   followedTripId,
-  onStartAll,
-  onStartThuDucCluster,
-  onPauseAll,
-  onRestartAll,
-  onJumpRushHour,
-  onAutoLoopChange,
-  onAutoScheduleChange,
   onModeChange,
   onStartVehicle,
   onPauseVehicle,
@@ -231,10 +215,8 @@ export function SimulatorDock({
     ? "text-slate-400 hover:text-slate-100"
     : "text-muted-slate hover:text-fpt-navy";
 
-  // Collapsed bottom-right pill: 1-tap Play/Pause All + Studio expand trigger
+  // Collapsed bottom-right pill: Real-world Fleet Monitor expand trigger (read-only)
   if (!expanded) {
-    const isFleetRunning = runningCount > 0;
-
     return (
       <div className="pointer-events-auto fixed bottom-3 right-3 z-20 sm:bottom-4 sm:right-4">
         <GlassPanel
@@ -243,48 +225,18 @@ export function SimulatorDock({
         >
           <Button
             variant="ghost"
-            size="icon"
-            dark={isDark}
-            disabled={vehicles.length === 0}
-            onClick={isFleetRunning ? onPauseAll : onStartAll}
-            aria-label={isFleetRunning ? "Tạm dừng tất cả xe" : "Chạy tất cả xe"}
-            title={isFleetRunning ? "Tạm dừng tất cả" : "Chạy tất cả"}
-            className={
-              isFleetRunning
-                ? ""
-                : isDark
-                  ? "text-[#fb923c] hover:text-fpt-orange"
-                  : "text-[#c2410c] hover:text-fpt-orange-hover"
-            }
-          >
-            {isFleetRunning ? (
-              <Pause className="h-4 w-4" strokeWidth={2} aria-hidden="true" />
-            ) : (
-              <Play className="h-4 w-4" strokeWidth={2} aria-hidden="true" />
-            )}
-          </Button>
-
-          <span
-            aria-hidden="true"
-            className={`h-5 w-px shrink-0 ${
-              isDark ? "bg-glass-border" : "bg-whisper-border"
-            }`}
-          />
-
-          <Button
-            variant="ghost"
             size="md"
             dark={isDark}
             onClick={() => onExpandedChange(true)}
-            aria-label="Mở rộng Simulator Studio"
-            className="gap-1.5 px-2 sm:gap-2 sm:px-3"
+            aria-label="Mở rộng bảng Giám sát đoàn xe"
+            className="gap-1.5 px-2.5 sm:gap-2 sm:px-3"
           >
-            <SlidersHorizontal
+            <Bus
               className="h-4 w-4 shrink-0 text-fpt-orange"
               strokeWidth={1.75}
               aria-hidden="true"
             />
-            <span className="hidden text-sm font-semibold sm:inline">Studio</span>
+            <span className="hidden text-sm font-semibold sm:inline">Giám sát</span>
             <span
               className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 font-mono text-[11px] font-semibold tabular-nums ${
                 isDark
@@ -328,18 +280,18 @@ export function SimulatorDock({
         dark={isDark}
         className={`flex min-h-0 flex-1 flex-col overflow-hidden ${panelSurfaceClass}`}
       >
-        {/* Single-row Expanded Studio Header */}
+        {/* Single-row Expanded Fleet Monitor Header */}
         <div
           className={`flex items-center justify-between gap-1.5 border-b px-2.5 py-1.5 ${dividerClass}`}
         >
           <div className="flex min-w-0 items-center gap-1.5 pl-0.5 sm:pl-1">
-            <SlidersHorizontal
+            <Bus
               className="h-4 w-4 shrink-0 text-fpt-orange"
               strokeWidth={1.75}
               aria-hidden="true"
             />
             <h2 className="truncate text-[13px] font-bold leading-5 sm:text-[14px]">
-              Studio Điều Độ
+              Giám sát đoàn xe
             </h2>
           </div>
 
@@ -384,58 +336,14 @@ export function SimulatorDock({
               </button>
             </div>
 
-            {/* Compact Auto-Schedule DB toggle chip */}
-            {onAutoScheduleChange ? (
-              <button
-                type="button"
-                aria-pressed={autoSchedule}
-                aria-label="Chạy tự động theo lịch DB"
-                title="Chạy tự động theo giờ DB — quá khung giờ tự chạy về bến khởi hành"
-                onClick={() => onAutoScheduleChange(!autoSchedule)}
-                className={`inline-flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center gap-1 rounded-xl border px-1.5 text-[11px] font-semibold transition-colors active:translate-y-[1px] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fpt-orange sm:px-2 ${
-                  autoSchedule
-                    ? isDark
-                      ? "border-[#16a34a]/45 bg-[#16a34a]/20 text-[#4ade80]"
-                      : "border-[#16a34a]/35 bg-[#16a34a]/12 text-[#15803d]"
-                    : isDark
-                      ? "border-glass-border bg-slate-800/70 text-slate-300 hover:text-slate-50"
-                      : "border-whisper-border bg-surface text-muted-slate hover:text-fpt-navy"
-                }`}
-              >
-                <Clock className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} aria-hidden="true" />
-                <span>Lịch</span>
-              </button>
-            ) : null}
-
-            {/* Compact Auto-Loop round-trip toggle chip */}
-            <button
-              type="button"
-              aria-pressed={autoLoop}
-              aria-label="Khứ hồi cuối tuyến"
-              title="Khứ hồi cuối tuyến — tự quay đầu chạy vòng về sau 10s dừng (khi còn xăng)"
-              onClick={() => onAutoLoopChange(!autoLoop)}
-              className={`inline-flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center gap-1 rounded-xl border px-1.5 text-[11px] font-semibold transition-colors active:translate-y-[1px] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fpt-orange sm:px-2 ${
-                autoLoop
-                  ? isDark
-                    ? "border-fpt-orange/45 bg-fpt-orange/20 text-[#fb923c]"
-                    : "border-fpt-orange/35 bg-fpt-orange-tint text-[#c2410c]"
-                  : isDark
-                    ? "border-glass-border bg-slate-800/70 text-slate-300 hover:text-slate-50"
-                    : "border-whisper-border bg-surface text-muted-slate hover:text-fpt-navy"
-              }`}
-            >
-              <Repeat className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} aria-hidden="true" />
-              <span>Lặp</span>
-            </button>
-
             {/* Collapse button */}
             <Button
               variant="ghost"
               size="icon"
               dark={isDark}
               onClick={() => onExpandedChange(false)}
-              aria-label="Thu gọn Simulator Studio"
-              title="Thu gọn Studio"
+              aria-label="Thu gọn bảng Giám sát đoàn xe"
+              title="Thu gọn"
             >
               <ChevronDown className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
             </Button>
@@ -557,101 +465,17 @@ export function SimulatorDock({
         {/* Tab body */}
         {activeTab === "fleet" ? (
           <>
-            {/* Slim Command Strip (only shown on Fleet tab so Telemetry gets full log space) */}
+            {/* Read-only Real-World Fleet Summary & Filter Strip */}
             <div className={`space-y-1.5 border-b px-3 py-2 ${dividerClass}`}>
-              {/* Row 1: Primary transport row */}
-              <div className="flex items-center gap-1 sm:gap-1.5">
-                <Button
-                  variant="primary"
-                  size="sm"
-                  dark={isDark}
-                  onClick={onStartAll}
-                  disabled={vehicles.length === 0}
-                  className="min-w-0 flex-1 gap-1 px-2 text-[11px] sm:gap-1.5 sm:px-2.5 sm:text-xs"
+              <div className="flex items-center justify-between gap-2 text-[11px]">
+                <span
+                  className={`inline-flex items-center gap-1.5 font-semibold ${
+                    isDark ? "text-slate-200" : "text-fpt-navy"
+                  }`}
                 >
-                  <Play className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} aria-hidden="true" />
-                  <span className="whitespace-nowrap">Chạy tất cả</span>
-                </Button>
-
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  dark={isDark}
-                  onClick={onStartThuDucCluster}
-                  disabled={thuDucTripCount === 0}
-                  title={`Chạy cụm Thủ Đức (${thuDucTripCount})`}
-                  className="shrink-0 gap-1 px-2 text-[11px] sm:gap-1.5 sm:px-2.5 sm:text-xs"
-                >
-                  <MapPin
-                    className="h-3.5 w-3.5 shrink-0 text-fpt-orange"
-                    strokeWidth={1.75}
-                    aria-hidden="true"
-                  />
-                  <span className="whitespace-nowrap">
-                    <span className="hidden sm:inline">Cụm </span>Thủ Đức{" "}
-                    <span className="font-mono tabular-nums opacity-85">
-                      ({thuDucTripCount})
-                    </span>
-                  </span>
-                </Button>
-
-                <Button
-                  variant="secondary"
-                  size="icon"
-                  dark={isDark}
-                  onClick={onPauseAll}
-                  disabled={vehicles.length === 0}
-                  aria-label="Tạm dừng tất cả"
-                  title="Tạm dừng tất cả"
-                  className="shrink-0"
-                >
-                  <Pause className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
-                </Button>
-
-                <Button
-                  variant="secondary"
-                  size="icon"
-                  dark={isDark}
-                  onClick={onRestartAll}
-                  disabled={vehicles.length === 0}
-                  aria-label="Chạy lại tất cả"
-                  title="Chạy lại tất cả"
-                  className="shrink-0"
-                >
-                  <RotateCcw className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
-                </Button>
-              </div>
-
-              {/* Row 2: Rush-Hour quick jump chips */}
-              <div className="grid grid-cols-2 gap-1.5">
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  dark={isDark}
-                  onClick={() => onJumpRushHour("MORNING")}
-                  className="font-mono tabular-nums"
-                >
-                  <Clock
-                    className="h-3.5 w-3.5 shrink-0 text-status-critical"
-                    strokeWidth={1.75}
-                    aria-hidden="true"
-                  />
-                  <span>07:15 Sáng</span>
-                </Button>
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  dark={isDark}
-                  onClick={() => onJumpRushHour("EVENING")}
-                  className="font-mono tabular-nums"
-                >
-                  <Clock
-                    className="h-3.5 w-3.5 shrink-0 text-status-critical"
-                    strokeWidth={1.75}
-                    aria-hidden="true"
-                  />
-                  <span>17:30 Chiều</span>
-                </Button>
+                  <Clock className="h-3.5 w-3.5 text-fpt-orange" strokeWidth={1.75} aria-hidden="true" />
+                  <span>Vận hành tự động theo lịch DB · Tự nạp xăng tại FPTU</span>
+                </span>
               </div>
 
               {/* Live Fleet filter pills when > 4 vehicles */}

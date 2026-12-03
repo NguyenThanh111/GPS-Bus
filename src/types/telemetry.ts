@@ -20,7 +20,26 @@ export interface ActiveTrip {
   fuelLevelPct: number;
   departureTime: string; // ISO 8601 UTC
   stops: TripStop[];
+  isStandby?: boolean;
 }
+
+export interface FleetVehicleCatalogItem {
+  id: string;
+  vehicleCode: string;
+  licensePlate: string | null;
+  capacity: number;
+  avgSpeedKmh: number;
+  fuelCostPerKm: number;
+  fuelLevelPct: number;
+}
+
+export type VehicleDispatchPhase =
+  | "STANDBY_DEPOT"
+  | "DEPOT_IDLE"
+  | "DEADHEAD_TO_ORIGIN"
+  | "STAGING_AT_ORIGIN"
+  | "IN_SERVICE"
+  | "RETURNING_TO_DEPOT";
 
 export interface TelemetryPingPayload {
   tripId: string;
@@ -51,6 +70,11 @@ export interface VehicleSimState extends TelemetryPingPayload {
   returningToDepot?: boolean;
   scheduledWindowLabel?: string | null;
   nextDepartureTimeLabel?: string | null;
+  dispatchPhase?: VehicleDispatchPhase;
+  isStandby?: boolean;
+  departureTimeIso?: string | null;
+  secondsUntilDeparture?: number | null;
+  depotBayIndex?: number;
 }
 
 export interface TrafficHotspot {

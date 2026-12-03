@@ -7,6 +7,9 @@ import {
   MOCK_OUTBOUND_ROUTES,
 } from "@/data/thuduc-stops";
 import {
+  pickRealWorldTripForVehicle,
+} from "@/engine/depot";
+import {
   PingScheduler,
   type ActiveTripsSyncPayload,
   type PingSchedulerStatus,
@@ -16,10 +19,10 @@ import { isRushHour, jumpToRushHourPreset } from "@/engine/rushHour";
 import {
   buildScheduleWindowsFromDepartures,
   computeScheduleWindowMinutes,
-  pickScheduledTripForVehicle,
   type ScheduleWindowUtc7,
 } from "@/engine/schedule";
 import { useFleetEmbedSync } from "@/hooks/useFleetEmbedSync";
+import { buildStandbyTripsForUnassignedVehicles } from "@/lib/fbusNormalizer";
 import {
   applyGeometryStopDistances,
   buildFallbackRouteGeometry,
@@ -42,6 +45,7 @@ import type {
   ActiveTrip,
   FleetSnapshot,
   FleetSnapshotRoute,
+  FleetVehicleCatalogItem,
   VehicleSimState,
 } from "@/types/telemetry";
 import type { RouteGeometry } from "@/types/transit";
@@ -226,31 +230,49 @@ function resolveScheduleWindowsForTrip(
 function resolveScheduledLiveTripsAtEpoch(
   primaryTrips: readonly ActiveTrip[],
   allTrips: readonly ActiveTrip[],
+  catalogVehicles: readonly FleetVehicleCatalogItem[],
   overridesByVehicleCode: Readonly<Record<string, string>>,
-  simulatedEpochMs: number,
+  nowMs: number,
   useAutoSchedule: boolean,
 ): ActiveTrip[] {
+  let scheduled: ActiveTrip[];
+
   if (!useAutoSchedule || allTrips.length === 0) {
-    return resolveSelectedLiveTrips(primaryTrips, allTrips, overridesByVehicleCode);
-  }
-
-  const grouped = groupTripsByVehicleCode(allTrips);
-  const allById = new Map<string, ActiveTrip>();
-  for (const trip of allTrips) {
-    allById.set(trip.tripId, trip);
-  }
-
-  return primaryTrips.map((primary) => {
-    const overrideId = overridesByVehicleCode[primary.vehicleCode];
-    if (overrideId) {
-      const candidate = allById.get(overrideId);
-      if (candidate && candidate.vehicleCode === primary.vehicleCode) {
-        return candidate;
-      }
+    scheduled = resolveSelectedLiveTrips(primaryTrips, allTrips, overridesByVehicleCode);
+  } else {
+    const grouped = groupTripsByVehicleCode(allTrips);
+    const allById = new Map<string, ActiveTrip>();
+    for (const trip of allTrips) {
+      allById.set(trip.tripId, trip);
     }
-    const vehicleTrips = grouped[primary.vehicleCode] ?? [primary];
-    return pickScheduledTripForVehicle(vehicleTrips, simulatedEpochMs) ?? primary;
-  });
+
+    scheduled = primaryTrips.map((primary) => {
+      const overrideId = overridesByVehicleCode[primary.vehicleCode];
+      if (overrideId) {
+        const candidate = allById.get(overrideId);
+        if (candidate && candidate.vehicleCode === primary.vehicleCode) {
+          return candidate;
+        }
+      }
+      const vehicleTrips = grouped[primary.vehicleCode] ?? [primary];
+      return pickRealWorldTripForVehicle(vehicleTrips, nowMs) ?? primary;
+    });
+  }
+
+  if (catalogVehicles.length === 0) {
+    return scheduled;
+  }
+
+  const assignedCodes = new Set(scheduled.map((t) => t.vehicleCode.trim().toLowerCase()));
+  const standbyTrips = buildStandbyTripsForUnassignedVehicles(
+    catalogVehicles,
+    assignedCodes,
+    new Date(nowMs).toISOString(),
+  );
+
+  return [...scheduled, ...standbyTrips].sort((a, b) =>
+    a.vehicleCode.localeCompare(b.vehicleCode, undefined, { numeric: true, sensitivity: "base" }),
+  );
 }
 
 function buildWorkerTripInput(
@@ -344,7 +366,7 @@ export function useSimulationController(): SimulationControllerResult {
   const [snapshot, setSnapshot] = useState<FleetSnapshot>(buildInitialMockSnapshot);
   const [dataSourceMode, setDataSourceModeState] = useState<DataSourceMode>("MOCK");
   const [timeScale, setTimeScaleState] = useState<TimeScale>(1);
-  const [autoLoop, setAutoLoopState] = useState<boolean>(true);
+  const [autoLoop, setAutoLoopState] = useState<boolean>(false);
   const [autoSchedule, setAutoScheduleState] = useState<boolean>(true);
 
   const [isLoadingLive, setIsLoadingLive] = useState<boolean>(false);
@@ -352,6 +374,7 @@ export function useSimulationController(): SimulationControllerResult {
   const [liveFetchedAtIso, setLiveFetchedAtIso] = useState<string | null>(null);
   const [primaryLiveTrips, setPrimaryLiveTrips] = useState<ActiveTrip[]>([]);
   const [allLiveTrips, setAllLiveTrips] = useState<ActiveTrip[]>([]);
+  const [catalogLiveVehicles, setCatalogLiveVehicles] = useState<FleetVehicleCatalogItem[]>([]);
   const [liveTripOverrides, setLiveTripOverrides] = useState<Record<string, string>>({});
 
   const [fbusBaseUrl, setFbusBaseUrl] = useState<string>("");
@@ -389,6 +412,8 @@ export function useSimulationController(): SimulationControllerResult {
   primaryLiveTripsRef.current = primaryLiveTrips;
   const allLiveTripsRef = useRef<ActiveTrip[]>(allLiveTrips);
   allLiveTripsRef.current = allLiveTrips;
+  const catalogLiveVehiclesRef = useRef<FleetVehicleCatalogItem[]>(catalogLiveVehicles);
+  catalogLiveVehiclesRef.current = catalogLiveVehicles;
   const liveOverridesRef = useRef<Record<string, string>>(liveTripOverrides);
   liveOverridesRef.current = liveTripOverrides;
   const credentialsRef = useRef({ fbusBaseUrl, telemetryKey });
@@ -578,8 +603,11 @@ export function useSimulationController(): SimulationControllerResult {
       setLiveFetchedAtIso(payload.fetchedAtIso);
       setPrimaryLiveTrips(payload.trips);
       setAllLiveTrips(payload.allTrips);
+      const nextVehicles = Array.isArray(payload.vehicles) ? payload.vehicles : [];
+      setCatalogLiveVehicles(nextVehicles);
       primaryLiveTripsRef.current = payload.trips;
       allLiveTripsRef.current = payload.allTrips;
+      catalogLiveVehiclesRef.current = nextVehicles;
 
       // Pre-populate cached geometries for all scheduled trips so RoutePlannerTab is instant
       const preGeomUpdates: Array<[string, RouteGeometry]> = [];
@@ -594,13 +622,12 @@ export function useSimulationController(): SimulationControllerResult {
       }
       mergeGeometries(preGeomUpdates);
 
-      const parsedSimMs = Date.parse(snapshotRef.current.simulatedTimeIso);
-      const effectiveSimMs = Number.isFinite(parsedSimMs) ? parsedSimMs : Date.now();
       const effectiveTrips = resolveScheduledLiveTripsAtEpoch(
         payload.trips,
         payload.allTrips,
+        nextVehicles,
         liveOverridesRef.current,
-        effectiveSimMs,
+        Date.now(),
         autoScheduleRef.current,
       );
       syncTripsToWorker(effectiveTrips, "LIVE", true);
@@ -672,9 +699,11 @@ export function useSimulationController(): SimulationControllerResult {
         lastBroadcastAtRef.current = Date.now();
         void publishSnapshotRef.current(tickSnapshot);
 
-        // Strictly never dispatch mock tripIds to live F-BUS backend
+        // Strictly never dispatch mock or standby depot tripIds to live F-BUS backend
         if (modeRef.current === "LIVE" && pings.length > 0) {
-          const livePings = pings.filter((p) => !p.tripId.startsWith("mock-trip-"));
+          const livePings = pings.filter(
+            (p) => !p.tripId.startsWith("mock-trip-") && !p.tripId.startsWith("standby-vehicle-"),
+          );
           if (livePings.length > 0) {
             void scheduler.dispatchBatch(livePings);
           }
@@ -778,6 +807,28 @@ export function useSimulationController(): SimulationControllerResult {
     }
   }, [setDataSourceMode]);
 
+  // Real-world schedule rollover: every 15s check if any vehicle should transition to its next DB trip
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const timer = window.setInterval(() => {
+      if (modeRef.current !== "LIVE" || primaryLiveTripsRef.current.length === 0) return;
+      const nextTrips = resolveScheduledLiveTripsAtEpoch(
+        primaryLiveTripsRef.current,
+        allLiveTripsRef.current,
+        catalogLiveVehiclesRef.current,
+        liveOverridesRef.current,
+        Date.now(),
+        autoScheduleRef.current,
+      );
+      const currentIds = activeTripsRef.current.map((t) => t.tripId).join("|");
+      const nextIds = nextTrips.map((t) => t.tripId).join("|");
+      if (currentIds !== nextIds) {
+        syncTripsToWorker(nextTrips, "LIVE", true);
+      }
+    }, 15_000);
+    return () => window.clearInterval(timer);
+  }, [syncTripsToWorker]);
+
   const setTimeScale = useCallback(
     (scale: TimeScale) => {
       timeScaleRef.current = scale;
@@ -821,6 +872,7 @@ export function useSimulationController(): SimulationControllerResult {
         const scheduledTrips = resolveScheduledLiveTripsAtEpoch(
           primaryLiveTripsRef.current,
           allLiveTripsRef.current,
+          catalogLiveVehiclesRef.current,
           {},
           targetEpochMs,
           true,
@@ -914,10 +966,13 @@ export function useSimulationController(): SimulationControllerResult {
       liveOverridesRef.current = nextOverrides;
       setLiveTripOverrides(nextOverrides);
 
-      const effectiveTrips = resolveSelectedLiveTrips(
+      const effectiveTrips = resolveScheduledLiveTripsAtEpoch(
         primaryLiveTripsRef.current,
         allLiveTripsRef.current,
+        catalogLiveVehiclesRef.current,
         nextOverrides,
+        Date.now(),
+        autoScheduleRef.current,
       );
       syncTripsToWorker(effectiveTrips, "LIVE", true);
     },

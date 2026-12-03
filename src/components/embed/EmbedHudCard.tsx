@@ -60,11 +60,37 @@ function getEmbedStatusMeta(vehicle: VehicleSimState): {
   variant: "live" | "warning" | "critical" | "neutral";
   dotColor: string;
 } {
+  if (vehicle.dispatchPhase === "STANDBY_DEPOT" || vehicle.isStandby) {
+    return { label: "Dự phòng · Bãi FPTU", variant: "neutral", dotColor: "bg-slate-400" };
+  }
   if (isVehicleOutOfFuel(vehicle)) {
     return { label: "Hết xăng (0%)", variant: "critical", dotColor: "bg-status-critical" };
   }
-  if (vehicle.returningToDepot) {
-    return { label: "Đang về bến", variant: "warning", dotColor: "bg-status-warning" };
+  if (vehicle.dispatchPhase === "DEADHEAD_TO_ORIGIN") {
+    return { label: "Đang ra trạm đón", variant: "warning", dotColor: "bg-status-warning" };
+  }
+  if (vehicle.dispatchPhase === "STAGING_AT_ORIGIN") {
+    const mins =
+      vehicle.secondsUntilDeparture != null && vehicle.secondsUntilDeparture > 0
+        ? Math.ceil(vehicle.secondsUntilDeparture / 60)
+        : 0;
+    return {
+      label: mins > 0 ? `Chờ tại trạm (${mins}p)` : "Sẵn sàng xuất bến",
+      variant: "warning",
+      dotColor: "bg-status-warning",
+    };
+  }
+  if (vehicle.dispatchPhase === "RETURNING_TO_DEPOT" || vehicle.returningToDepot) {
+    return { label: "Đang về bãi FPTU", variant: "warning", dotColor: "bg-status-warning" };
+  }
+  if (vehicle.dispatchPhase === "DEPOT_IDLE") {
+    return {
+      label: vehicle.nextDepartureTimeLabel
+        ? `Tại bãi FPTU · ${vehicle.nextDepartureTimeLabel}`
+        : "Tại bãi FPTU",
+      variant: "neutral",
+      dotColor: "bg-slate-400",
+    };
   }
   switch (vehicle.status) {
     case "RUNNING":
