@@ -278,3 +278,86 @@ export function alignStopsToPolylineVertices(
 
   return { stopVertexIndices, stopDistancesKm };
 }
+
+export interface PolylineProjection {
+  progressKm: number;
+  distanceKm: number;
+}
+
+/**
+ * Projects a geographic point onto the closest segment of an indexed polyline.
+ * Uses local equirectangular scaling for fast per-segment projection (~0.05ms per 300-vertex route).
+ */
+export function projectPointOntoPolylineKm(
+  indexed: IndexedPolyline,
+  lat: number,
+  lng: number,
+  preferredKm?: number,
+): PolylineProjection {
+  const { vertexCount, lats, lngs, cumKm } = indexed;
+  if (vertexCount === 0 || !Number.isFinite(lat) || !Number.isFinite(lng)) {
+    return { progressKm: 0, distanceKm: Infinity };
+  }
+  if (vertexCount === 1) {
+    return {
+      progressKm: 0,
+      distanceKm: haversineKm(lat, lng, lats[0], lngs[0]),
+    };
+  }
+
+  const cosLat = Math.max(0.1, Math.cos(lat * DEG_TO_RAD));
+  const px = lng * cosLat;
+  const py = lat;
+
+  let bestKm = 0;
+  let bestDistSq = Infinity;
+  let bestProjLat = lats[0];
+  let bestProjLng = lngs[0];
+  const hasPreferred = typeof preferredKm === "number" && Number.isFinite(preferredKm);
+
+  for (let i = 0; i < vertexCount - 1; i += 1) {
+    const latA = lats[i];
+    const lngA = lngs[i];
+    const latB = lats[i + 1];
+    const lngB = lngs[i + 1];
+
+    const ax = lngA * cosLat;
+    const ay = latA;
+    const bx = lngB * cosLat;
+    const by = latB;
+
+    const dx = bx - ax;
+    const dy = by - ay;
+    const lenSq = dx * dx + dy * dy;
+    const t =
+      lenSq > 0 ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / lenSq)) : 0;
+
+    const projX = ax + dx * t;
+    const projY = ay + dy * t;
+    const ex = px - projX;
+    const ey = py - projY;
+    const distSq = ex * ex + ey * ey;
+
+    if (distSq < bestDistSq) {
+      bestDistSq = distSq;
+      bestProjLat = latA + (latB - latA) * t;
+      bestProjLng = lngA + (lngB - lngA) * t;
+      bestKm = cumKm[i] + (cumKm[i + 1] - cumKm[i]) * t;
+    } else if (
+      hasPreferred &&
+      Math.abs(distSq - bestDistSq) <= 1e-10
+    ) {
+      const candidateKm = cumKm[i] + (cumKm[i + 1] - cumKm[i]) * t;
+      if (Math.abs(candidateKm - preferredKm) < Math.abs(bestKm - preferredKm)) {
+        bestProjLat = latA + (latB - latA) * t;
+        bestProjLng = lngA + (lngB - lngA) * t;
+        bestKm = candidateKm;
+      }
+    }
+  }
+
+  return {
+    progressKm: bestKm,
+    distanceKm: haversineKm(lat, lng, bestProjLat, bestProjLng),
+  };
+}

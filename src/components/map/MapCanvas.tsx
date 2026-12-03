@@ -161,6 +161,8 @@ export function MapCanvas({
       maxPitch: 66,
       fadeDuration: 0,
       maxTileCacheSize: 64,
+      pixelRatio:
+        typeof window !== "undefined" ? Math.min(window.devicePixelRatio || 1, 1.5) : 1,
       attributionControl: { compact: true },
     });
 

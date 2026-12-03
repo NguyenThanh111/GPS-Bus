@@ -30,6 +30,7 @@ import { GlassPanel } from "@/components/ui/GlassPanel";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { buildRouteKey } from "@/data/thuduc-stops";
 import { useFleetEmbedSync } from "@/hooks/useFleetEmbedSync";
+import { useVehicleMotionChannel } from "@/hooks/useInterpolatedVehicles";
 import {
   EMBED_POSTMESSAGE_SOURCE,
   EMBED_ROUTE_SELECTED_TYPE,
@@ -172,7 +173,7 @@ function EmbedContent() {
   const { snapshot: rawSnapshot, pollNow } = useFleetEmbedSync({
     role: "reader",
     endpoint: preferLive ? "/api/fleet/state?source=live" : "/api/fleet/state",
-    pollIntervalMs: 2000,
+    pollIntervalMs: 1500,
   });
 
   // When parent explicitly requests LIVE F-BUS data, ignore same-browser MOCK BroadcastChannel ticks
@@ -540,6 +541,8 @@ function EmbedContent() {
     return effectiveAlightStop - primaryVehicle.currentStopOrder;
   }, [primaryVehicle, effectiveAlightStop]);
 
+  const motionChannel = useVehicleMotionChannel(filteredVehicles, routeGeometriesByTripId);
+
   return (
     <main className="relative h-[100dvh] w-full overflow-hidden">
       <MapCanvas
@@ -584,11 +587,13 @@ function EmbedContent() {
           routeGeometries={routeGeometriesByTripId}
           selectedTripId={primaryTripId}
           followedTripId={followEnabled ? primaryTripId : null}
+          motionChannel={motionChannel}
         />
 
         <TrafficLightLayer
           simulatedEpochMs={simulatedEpochMs}
-          enabled={followEnabled || mapZoom >= 14.5}
+          enabled={followEnabled || mapZoom >= 15.8}
+          localClockTick
         />
 
         <BusMarkerLayer
@@ -601,6 +606,7 @@ function EmbedContent() {
           showPopupOnClick={false}
           hide2DBusBody={is3D}
           chaseCamera3D={is3D}
+          motionChannel={motionChannel}
         />
       </MapCanvas>
 

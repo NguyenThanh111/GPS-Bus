@@ -1,9 +1,10 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   haversineKm,
   indexPolyline,
+  projectPointOntoPolylineKm,
   samplePolylineAtKm,
   type IndexedPolyline,
   type PolylineSample,
@@ -13,7 +14,7 @@ import type { RouteGeometry } from "@/types/transit";
 
 export const DEFAULT_INTERPOLATION_MS = 100;
 export const MIN_INTERPOLATION_MS = 60;
-export const MAX_INTERPOLATION_MS = 2100;
+export const MAX_INTERPOLATION_MS = 2800;
 export const MAX_INTERPOLATION_JUMP_KM = 1.5;
 const POLYLINE_ALIGNMENT_TOLERANCE_KM = 0.05; // 50m guard against mismatched fallback/OSRM arc-length spaces
 
@@ -121,6 +122,13 @@ export interface UseInterpolatedVehiclesOptions {
    * linearly interpolating `(lat, lng)` so vehicles stay locked to road curves/U-turns.
    */
   routeGeometries?: ReadonlyMap<string, RouteGeometry>;
+  /** When false, disables the internal rAF loop (used when subscribed to a shared VehicleMotionChannel). */
+  enabled?: boolean;
+}
+
+export interface VehicleMotionChannel {
+  subscribe: (listener: (vehicles: readonly InterpolatedVehicle[]) => void) => () => void;
+  getLatest: () => readonly InterpolatedVehicle[];
 }
 
 export function normalizeAngle360(deg: number): number {
@@ -252,6 +260,29 @@ export function syncVehicleInterpolationTracks(
     const nextPose = toPose(next);
     const candidateGeometry = routeGeometries?.get(next.tripId) ?? null;
     const indexed = getIndexedPolylineForTrip(next.tripId, routeGeometries);
+
+    // If raw live GPS (lat, lng) lies directly on the OSRM polyline (<50m) but its progressKm
+    // was estimated from stop-to-stop distances, project progressKm onto the polyline so
+    // curves and headings stay 0.00m road-locked instead of chord-cutting between 2s polls.
+    const rawSnapped = Boolean(existing && shouldSnapVehicle(existing.to, next));
+    if (
+      indexed &&
+      !isPoseAlignedToPolyline(nextPose, indexed)
+    ) {
+      const projected = projectPointOntoPolylineKm(
+        indexed,
+        nextPose.lat,
+        nextPose.lng,
+        existing?.to.progressKm,
+      );
+      if (
+        projected.distanceKm <= POLYLINE_ALIGNMENT_TOLERANCE_KM &&
+        (rawSnapped || !existing || projected.progressKm >= existing.to.progressKm - 0.005)
+      ) {
+        nextPose.progressKm = projected.progressKm;
+      }
+    }
+
     const alignedGeometry =
       candidateGeometry && indexed && isPoseAlignedToPolyline(nextPose, indexed)
         ? candidateGeometry
@@ -272,7 +303,7 @@ export function syncVehicleInterpolationTracks(
     }
 
     const geometryUpgraded = hasGeometryUpgradedOrSwitched(existing.geometry, alignedGeometry);
-    if (reducedMotion || geometryUpgraded || shouldSnapVehicle(existing.to, next)) {
+    if (reducedMotion || geometryUpgraded || rawSnapped) {
       tracks.set(next.tripId, {
         from: nextPose,
         to: nextPose,
@@ -378,7 +409,7 @@ export function useInterpolatedVehicles(
   vehicles: readonly VehicleSimState[],
   options: UseInterpolatedVehiclesOptions = {},
 ): InterpolatedVehicle[] {
-  const { onFrame, emitReactState = !onFrame, routeGeometries } = options;
+  const { onFrame, emitReactState = !onFrame, routeGeometries, enabled = true } = options;
   const tracksRef = useRef<Map<string, VehicleInterpolationTrack>>(new Map());
   const orderedIdsRef = useRef<string[]>([]);
   const onFrameRef = useRef(onFrame);
@@ -392,6 +423,7 @@ export function useInterpolatedVehicles(
   );
 
   useEffect(() => {
+    if (!enabled) return;
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
       return;
     }
@@ -400,9 +432,10 @@ export function useInterpolatedVehicles(
     handleChange();
     media.addEventListener("change", handleChange);
     return () => media.removeEventListener("change", handleChange);
-  }, []);
+  }, [enabled]);
 
   useEffect(() => {
+    if (!enabled) return;
     const nowMs = typeof performance !== "undefined" ? performance.now() : Date.now();
     orderedIdsRef.current = vehicles.map((vehicle) => vehicle.tripId);
     syncVehicleInterpolationTracks(
@@ -451,7 +484,48 @@ export function useInterpolatedVehicles(
         window.cancelAnimationFrame(rafId);
       }
     };
-  }, [vehicles, reducedMotion, emitReactState]);
+  }, [vehicles, reducedMotion, emitReactState, enabled]);
 
   return rendered;
+}
+
+/**
+ * Runs a single shared 60fps interpolation loop for all map layers (Bus3DLayer + BusMarkerLayer)
+ * so 3D meshes, DOM pills, and the 3D chase camera advance in lockstep on the exact same rAF frame.
+ */
+export function useVehicleMotionChannel(
+  vehicles: readonly VehicleSimState[],
+  routeGeometries?: ReadonlyMap<string, RouteGeometry>,
+): VehicleMotionChannel {
+  const listenersRef = useRef<Set<(frame: readonly InterpolatedVehicle[]) => void>>(new Set());
+  const latestRef = useRef<readonly InterpolatedVehicle[]>([]);
+
+  const handleFrame = useRef((frame: readonly InterpolatedVehicle[]) => {
+    latestRef.current = frame;
+    for (const listener of listenersRef.current) {
+      listener(frame);
+    }
+  }).current;
+
+  useInterpolatedVehicles(vehicles, {
+    onFrame: handleFrame,
+    emitReactState: false,
+    routeGeometries,
+  });
+
+  return useMemo<VehicleMotionChannel>(
+    () => ({
+      subscribe: (listener) => {
+        listenersRef.current.add(listener);
+        if (latestRef.current.length > 0) {
+          listener(latestRef.current);
+        }
+        return () => {
+          listenersRef.current.delete(listener);
+        };
+      },
+      getLatest: () => latestRef.current,
+    }),
+    [],
+  );
 }
