@@ -380,12 +380,12 @@ export function SimulatorDock({
               </button>
             </div>
 
-            {/* Compact Auto-Loop toggle chip */}
+            {/* Compact Auto-Loop round-trip toggle chip */}
             <button
               type="button"
               aria-pressed={autoLoop}
-              aria-label="Auto-Loop cuối tuyến"
-              title="Auto-Loop cuối tuyến — tự quay vòng sau 10s dừng (khi còn xăng)"
+              aria-label="Khứ hồi cuối tuyến"
+              title="Khứ hồi cuối tuyến — tự quay đầu chạy vòng về sau 10s dừng (khi còn xăng)"
               onClick={() => onAutoLoopChange(!autoLoop)}
               className={`inline-flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center gap-1 rounded-xl border px-1.5 text-[11px] font-semibold transition-colors active:translate-y-[1px] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fpt-orange sm:px-2 ${
                 autoLoop

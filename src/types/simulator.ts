@@ -29,6 +29,7 @@ export interface SimulatorRuntimeConfig {
 export interface WorkerTripInput {
   trip: ActiveTrip;
   geometry: RouteGeometry;
+  returnGeometry?: RouteGeometry;
 }
 
 export type WorkerInMessage =

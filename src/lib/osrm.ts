@@ -183,6 +183,62 @@ export function buildFallbackRouteGeometry(
   };
 }
 
+export function buildReversedRouteGeometry(
+  forwardGeometry: RouteGeometry,
+  reversedStops: readonly OsrmStopInput[],
+): RouteGeometry {
+  const routeKey = buildRouteKey(reversedStops);
+  if (forwardGeometry.coordinates.length < 2) {
+    return buildFallbackRouteGeometry(routeKey, reversedStops);
+  }
+
+  const coordinates: LngLatTuple[] = [...forwardGeometry.coordinates].reverse();
+  const indexed = indexPolyline(coordinates);
+  const maxVertexIdx = coordinates.length - 1;
+  const totalKm = indexed.totalDistanceKm;
+
+  if (
+    forwardGeometry.stopDistancesKm.length === reversedStops.length &&
+    forwardGeometry.stopVertexIndices.length === reversedStops.length &&
+    reversedStops.length > 0
+  ) {
+    const stopVertexIndices = [...forwardGeometry.stopVertexIndices]
+      .reverse()
+      .map((idx) => Math.max(0, Math.min(maxVertexIdx, maxVertexIdx - idx)));
+
+    let prevKm = 0;
+    const stopDistancesKm = [...forwardGeometry.stopDistancesKm].reverse().map((dist) => {
+      const mirrored = Number.isFinite(dist) ? totalKm - dist : prevKm;
+      const clamped = Math.max(prevKm, Math.min(totalKm, mirrored));
+      prevKm = clamped;
+      return clamped;
+    });
+
+    return {
+      routeKey,
+      coordinates,
+      stopVertexIndices,
+      stopDistancesKm,
+      totalDistanceKm: totalKm,
+      source: forwardGeometry.source,
+    };
+  }
+
+  const { stopVertexIndices, stopDistancesKm } = alignStopsToPolylineVertices(
+    indexed,
+    reversedStops.map((stop) => [stop.lng, stop.lat]),
+  );
+
+  return {
+    routeKey,
+    coordinates,
+    stopVertexIndices,
+    stopDistancesKm,
+    totalDistanceKm: totalKm,
+    source: forwardGeometry.source,
+  };
+}
+
 const routeIndexedPolylineCache = new WeakMap<RouteGeometry, IndexedPolyline>();
 
 export function getIndexedRouteGeometry(geometry: RouteGeometry): IndexedPolyline | null {
