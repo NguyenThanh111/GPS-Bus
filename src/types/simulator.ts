@@ -1,3 +1,4 @@
+import type { ScheduleWindowUtc7 } from "@/engine/schedule";
 import type { ActiveTrip, FleetSnapshot, TelemetryPingPayload } from "./telemetry";
 import type { RouteGeometry } from "./transit";
 
@@ -30,6 +31,7 @@ export interface WorkerTripInput {
   trip: ActiveTrip;
   geometry: RouteGeometry;
   returnGeometry?: RouteGeometry;
+  scheduleWindowsUtc7?: ScheduleWindowUtc7[];
 }
 
 export type WorkerInMessage =
@@ -53,6 +55,7 @@ export type WorkerInMessage =
   | { type: "RESTART_VEHICLE"; payload: { tripId: string } }
   | { type: "SET_TIME_SCALE"; payload: { timeScale: TimeScale } }
   | { type: "SET_AUTO_LOOP"; payload: { autoLoop: boolean } }
+  | { type: "SET_AUTO_SCHEDULE"; payload: { autoSchedule: boolean } }
   | { type: "SET_DATA_SOURCE_MODE"; payload: { dataSourceMode: DataSourceMode } }
   | { type: "SET_SIMULATED_TIME"; payload: { epochMs: number } }
   | { type: "JUMP_RUSH_HOUR"; payload: { period: RushHourPreset } }

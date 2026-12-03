@@ -814,6 +814,7 @@ export default function HomePage() {
         vehicles={sim.snapshot.vehicles}
         dataSourceMode={sim.dataSourceMode}
         autoLoop={sim.autoLoop}
+        autoSchedule={sim.autoSchedule}
         isLoadingLive={sim.isLoadingLive}
         liveError={sim.liveError}
         liveFetchedAtIso={sim.liveFetchedAtIso}
@@ -833,6 +834,7 @@ export default function HomePage() {
         onRestartAll={sim.restartAll}
         onJumpRushHour={sim.jumpToRushHour}
         onAutoLoopChange={sim.setAutoLoop}
+        onAutoScheduleChange={sim.setAutoSchedule}
         onModeChange={sim.setDataSourceMode}
         onStartVehicle={handleStartFixedTrip}
         onPauseVehicle={sim.pauseVehicle}

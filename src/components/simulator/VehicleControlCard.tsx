@@ -49,6 +49,9 @@ function getStatusBadge(vehicle: VehicleSimState): {
   if (isVehicleOutOfFuel(vehicle)) {
     return { label: "Hết xăng (0%)", variant: "critical" };
   }
+  if (vehicle.returningToDepot) {
+    return { label: "Đang về bến", variant: "warning" };
+  }
   switch (vehicle.status) {
     case "RUNNING":
       return isVehicleCongested(vehicle)
@@ -67,7 +70,12 @@ function getStatusBadge(vehicle: VehicleSimState): {
     case "COMPLETED":
       return { label: "Hoàn thành", variant: "neutral" };
     default:
-      return { label: "Chờ xuất bến", variant: "neutral" };
+      return {
+        label: vehicle.nextDepartureTimeLabel
+          ? `Chờ ${vehicle.nextDepartureTimeLabel}`
+          : "Chờ xuất bến",
+        variant: "neutral",
+      };
   }
 }
 
@@ -371,11 +379,18 @@ export function VehicleControlCard({
           id={`vehicle-drawer-${vehicle.tripId}`}
           className={`mt-2 space-y-2.5 border-t pt-2.5 ${dividerClass}`}
         >
-          {/* Full route name & next stop summary */}
+          {/* Full route name & schedule window / next stop summary */}
           <div className="flex items-baseline justify-between gap-2 text-xs">
-            <p className={`min-w-0 truncate font-medium ${mutedTextClass}`} title={vehicle.routeName}>
-              {vehicle.routeName}
-            </p>
+            <div className="min-w-0">
+              <p className={`truncate font-medium ${mutedTextClass}`} title={vehicle.routeName}>
+                {vehicle.routeName}
+              </p>
+              {vehicle.scheduledWindowLabel ? (
+                <p className={`mt-0.5 font-mono text-[11px] tabular-nums ${subtleTextClass}`}>
+                  Khung giờ: {vehicle.scheduledWindowLabel} UTC+7
+                </p>
+              ) : null}
+            </div>
             <span className={`shrink-0 font-mono text-[11px] font-semibold tabular-nums ${accentTextClass}`}>
               {etaText}
             </span>
