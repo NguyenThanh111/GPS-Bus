@@ -535,11 +535,11 @@ function EmbedContent() {
         onNextVehicle={handleNextVehicle}
       />
 
-      <div className="pointer-events-auto fixed bottom-4 right-4 z-20 flex items-center gap-2">
-        <GlassPanel dark={dark} className="p-1">
+      <div className="pointer-events-auto fixed bottom-2.5 right-2.5 z-20 flex items-center gap-1.5">
+        <GlassPanel dark={dark} className="p-0.5">
           <Button
             variant={is3D ? "primary" : "ghost"}
-            size="md"
+            size="sm"
             dark={dark}
             aria-pressed={is3D}
             aria-label={is3D ? "Chuyển bản đồ sang 2D" : "Chuyển bản đồ sang 3D"}
@@ -547,36 +547,32 @@ function EmbedContent() {
             className="font-mono tabular-nums"
           >
             {is3D ? (
-              <Box className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
+              <Box className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
             ) : (
-              <Layers className="h-4 w-4 text-fpt-orange" strokeWidth={1.75} aria-hidden="true" />
+              <Layers className="h-3.5 w-3.5 text-fpt-orange" strokeWidth={1.75} aria-hidden="true" />
             )}
             <span>{is3D ? "3D" : "2D"}</span>
           </Button>
         </GlassPanel>
 
-        <GlassPanel dark={dark} className="p-1">
+        <GlassPanel dark={dark} className="p-0.5">
           <Button
             variant={followEnabled && primaryVehicle ? "primary" : "ghost"}
-            size="md"
+            size="sm"
             dark={dark}
             disabled={!primaryVehicle}
             aria-pressed={followEnabled && Boolean(primaryVehicle)}
             onClick={() => setFollowEnabled((prev) => !prev)}
           >
             {followEnabled && primaryVehicle ? (
-              <LocateFixed className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
+              <LocateFixed className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
             ) : (
-              <Navigation className="h-4 w-4 text-fpt-orange" strokeWidth={1.75} aria-hidden="true" />
+              <Navigation className="h-3.5 w-3.5 text-fpt-orange" strokeWidth={1.75} aria-hidden="true" />
             )}
             <span>
               {followEnabled && primaryVehicle
-                ? is3D
-                  ? "Đang theo xe 3D"
-                  : "Đang theo dõi xe"
-                : is3D
-                  ? "Góc nhìn theo xe"
-                  : "Theo dõi xe"}
+                ? "Đang theo xe"
+                : "Theo xe"}
             </span>
           </Button>
         </GlassPanel>
