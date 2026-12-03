@@ -10,10 +10,10 @@ export interface BadgeProps extends HTMLAttributes<HTMLSpanElement> {
 
 const LIGHT_VARIANT_CLASSES: Record<BadgeVariant, string> = {
   neutral: "bg-slate-100 text-muted-slate border-whisper-border",
-  orange: "bg-fpt-orange-tint text-fpt-orange border-fpt-orange/20",
-  live: "bg-[#16a34a]/12 text-[#16a34a] border-[#16a34a]/25",
-  warning: "bg-[#d97706]/12 text-[#d97706] border-[#d97706]/25",
-  critical: "bg-[#dc2626]/12 text-[#dc2626] border-[#dc2626]/25",
+  orange: "bg-fpt-orange-tint text-[#c2410c] border-fpt-orange/25",
+  live: "bg-[#16a34a]/12 text-[#15803d] border-[#16a34a]/25",
+  warning: "bg-[#d97706]/12 text-[#b45309] border-[#d97706]/25",
+  critical: "bg-[#dc2626]/12 text-[#b91c1c] border-[#dc2626]/25",
 };
 
 const DARK_VARIANT_CLASSES: Record<BadgeVariant, string> = {

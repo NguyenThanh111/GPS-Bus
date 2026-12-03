@@ -11,7 +11,6 @@ import {
   Sun,
 } from "lucide-react";
 import type { MapTheme } from "@/components/map/MapCanvas";
-import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { GlassPanel } from "@/components/ui/GlassPanel";
 import { getRushHourLabelVi, getRushHourPeriod } from "@/engine/rushHour";
@@ -92,15 +91,19 @@ export function SimulatedClockBar({
           </div>
         </div>
 
-        {/* Center: UTC+7 Simulated Clock + Rush-Hour Status */}
-        <div className="flex flex-wrap items-center gap-2">
-          <div
-            className={`inline-flex min-h-[44px] items-center gap-2 rounded-xl border px-3 ${
-              dark
+        {/* Center: Unified UTC+7 Clock + Rush-Hour Instrument Capsule */}
+        <div
+          className={`inline-flex min-h-[44px] max-w-full items-center rounded-xl border px-3 transition-colors ${
+            rushActive
+              ? dark
+                ? "border-[#dc2626]/40 bg-slate-900/75 text-slate-50"
+                : "border-[#dc2626]/30 bg-surface/95 text-fpt-navy"
+              : dark
                 ? "border-glass-border bg-slate-900/60 text-slate-50"
                 : "border-whisper-border bg-surface/90 text-fpt-navy"
-            }`}
-          >
+          }`}
+        >
+          <div className="flex shrink-0 items-center gap-1.5">
             <Clock
               className={`h-4 w-4 shrink-0 ${
                 rushActive ? "text-status-critical" : "text-fpt-orange"
@@ -120,16 +123,46 @@ export function SimulatedClockBar({
             </span>
           </div>
 
-          <Badge
-            variant={rushActive ? "critical" : "neutral"}
-            dark={dark}
-            className="min-h-[32px] px-2.5"
+          <span
+            aria-hidden="true"
+            className={`mx-2.5 h-4 w-px shrink-0 ${
+              rushActive
+                ? dark
+                  ? "bg-[#dc2626]/45"
+                  : "bg-[#dc2626]/25"
+                : dark
+                  ? "bg-glass-border"
+                  : "bg-whisper-border"
+            }`}
+          />
+
+          <div
+            className={`flex min-w-0 items-center gap-1.5 text-xs font-semibold ${
+              rushActive
+                ? dark
+                  ? "text-[#f87171]"
+                  : "text-[#b91c1c]"
+                : dark
+                  ? "text-slate-300"
+                  : "text-muted-slate"
+            }`}
           >
             {rushActive ? (
-              <AlertTriangle className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
-            ) : null}
-            <span>{getRushHourLabelVi(rushPeriod)}</span>
-          </Badge>
+              <AlertTriangle
+                className="h-3.5 w-3.5 shrink-0 text-status-critical"
+                strokeWidth={1.75}
+                aria-hidden="true"
+              />
+            ) : (
+              <span
+                aria-hidden="true"
+                className="h-1.5 w-1.5 shrink-0 rounded-full bg-status-live"
+              />
+            )}
+            <span className="truncate whitespace-nowrap">
+              {getRushHourLabelVi(rushPeriod)}
+            </span>
+          </div>
         </div>
 
         {/* Right: 1x/5x/10x selector, Mock/Live indicator, Light/Dark toggle */}
@@ -177,7 +210,7 @@ export function SimulatedClockBar({
                   ? "border-[#dc2626]/35 bg-[#dc2626]/15 text-status-critical"
                   : dark
                     ? "border-[#16a34a]/40 bg-[#16a34a]/20 text-[#4ade80]"
-                    : "border-[#16a34a]/30 bg-[#16a34a]/12 text-[#16a34a]"
+                    : "border-[#16a34a]/30 bg-[#16a34a]/12 text-[#15803d]"
                 : dark
                   ? "border-glass-border bg-slate-800/75 text-slate-200 hover:bg-slate-800"
                   : "border-whisper-border bg-surface text-fpt-navy hover:bg-slate-100"

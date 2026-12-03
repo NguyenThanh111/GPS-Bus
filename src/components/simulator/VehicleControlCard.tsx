@@ -2,11 +2,10 @@
 
 import {
   AlertTriangle,
+  ChevronDown,
   Crosshair,
   Fuel,
-  Gauge,
   LocateFixed,
-  MapPin,
   Pause,
   Play,
   RotateCcw,
@@ -29,7 +28,9 @@ export interface VehicleControlCardProps {
   scheduledTrips?: readonly ActiveTrip[];
   isSelected?: boolean;
   isFollowed?: boolean;
+  isExpanded?: boolean;
   dark?: boolean;
+  onToggleExpand?: (tripId: string) => void;
   onStart: (tripId: string) => void;
   onPause: (tripId: string) => void;
   onRestart: (tripId: string) => void;
@@ -58,7 +59,7 @@ function getStatusBadge(vehicle: VehicleSimState): {
         label:
           vehicle.remainingDwellSec > 0
             ? `Dừng trạm (${Math.ceil(vehicle.remainingDwellSec)}s)`
-            : "Đang dừng trạm",
+            : "Dừng trạm",
         variant: "warning",
       };
     case "PAUSED":
@@ -76,7 +77,9 @@ export function VehicleControlCard({
   scheduledTrips = [],
   isSelected = false,
   isFollowed = false,
-  dark = true,
+  isExpanded = true,
+  dark = false,
+  onToggleExpand,
   onStart,
   onPause,
   onRestart,
@@ -104,30 +107,79 @@ export function VehicleControlCard({
   const showTripSwitcher =
     dataSourceMode === "LIVE" && scheduledTrips.length > 1 && Boolean(onSelectScheduledTrip);
 
+  const etaText = formatEtaVi(vehicle.etaToNextStopSec);
+  const nextStopLabel = vehicle.nextStopName ?? "Điểm cuối";
+  const dividerClass = dark ? "border-glass-border" : "border-whisper-border";
+  const mutedTextClass = dark ? "text-slate-300" : "text-muted-slate";
+  const subtleTextClass = dark ? "text-slate-400" : "text-caption-slate";
+  const criticalTextClass = dark ? "text-[#f87171]" : "text-[#b91c1c]";
+  const accentTextClass = dark ? "text-[#fb923c]" : "text-[#c2410c]";
+
+  const handleRowTrigger = () => {
+    const willExpand = !isExpanded;
+    onToggleExpand?.(vehicle.tripId);
+    if (willExpand) {
+      onFocusVehicle?.(vehicle.tripId);
+    }
+  };
+
   return (
     <div
-      className={`py-3.5 first:pt-1 last:pb-1 ${
-        isSelected
+      data-vehicle-trip-id={vehicle.tripId}
+      data-expanded={isExpanded ? "true" : "false"}
+      className={`relative px-3.5 py-2 transition-colors ${
+        isExpanded
           ? dark
-            ? "bg-fpt-orange/10 -mx-3 px-3 rounded-xl"
-            : "bg-fpt-orange-tint -mx-3 px-3 rounded-xl"
-          : ""
+            ? "bg-slate-800/35"
+            : "bg-slate-50/90"
+          : isSelected
+            ? dark
+              ? "bg-fpt-orange/8"
+              : "bg-fpt-orange-tint/60"
+            : ""
       }`}
     >
-      {/* Header row */}
-      <div className="flex items-start justify-between gap-2">
-        <div className="min-w-0 flex-1">
+      {/* Subtle 2px left selection/active indicator */}
+      {isSelected || isExpanded ? (
+        <span
+          aria-hidden="true"
+          className={`absolute inset-y-2 left-0 w-0.5 rounded-r-full ${
+            isSelected ? "bg-fpt-orange" : dark ? "bg-slate-500/70" : "bg-slate-300"
+          }`}
+        />
+      ) : null}
+
+      {/* Always-visible compact instrument row (ZERO nested bordered boxes) */}
+      <div className="flex items-center gap-1.5">
+        <button
+          type="button"
+          onClick={handleRowTrigger}
+          aria-expanded={isExpanded}
+          aria-controls={`vehicle-drawer-${vehicle.tripId}`}
+          className="group min-h-[44px] min-w-0 flex-1 cursor-pointer rounded-lg py-1 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fpt-orange"
+        >
+          {/* Line 1: Route badge + Vehicle code + Status badge */}
           <div className="flex flex-wrap items-center gap-1.5">
-            <Badge variant="orange" dark={dark} className="font-mono tabular-nums">
+            <Badge
+              variant="orange"
+              dark={dark}
+              className="px-2 py-0 font-mono text-[11px] leading-5 tabular-nums"
+            >
               {vehicle.routeCode}
             </Badge>
             <span
-              className="max-w-28 truncate font-mono text-xs font-semibold tabular-nums"
-              title={vehicle.vehicleCode}
+              className={`max-w-24 truncate font-mono text-xs font-bold tabular-nums ${
+                dark ? "text-slate-50" : "text-fpt-navy"
+              }`}
+              title={`Xe ${vehicle.vehicleCode}`}
             >
               Xe {vehicle.vehicleCode}
             </span>
-            <Badge variant={statusMeta.variant} dark={dark}>
+            <Badge
+              variant={statusMeta.variant}
+              dark={dark}
+              className="px-2 py-0 text-[11px] leading-5"
+            >
               {outOfFuel ? (
                 <Fuel className="h-3 w-3" strokeWidth={1.75} aria-hidden="true" />
               ) : congested ? (
@@ -135,195 +187,163 @@ export function VehicleControlCard({
               ) : null}
               {statusMeta.label}
             </Badge>
+            {isFollowed ? (
+              <span
+                className={`inline-flex items-center gap-0.5 text-[11px] font-semibold ${accentTextClass}`}
+                title="Đang bám theo xe này"
+              >
+                <LocateFixed className="h-3 w-3" strokeWidth={2} aria-hidden="true" />
+              </span>
+            ) : null}
           </div>
-          <p
-            className={`mt-1 truncate text-xs ${
-              dark ? "text-slate-300" : "text-muted-slate"
-            }`}
-            title={vehicle.routeName}
-          >
-            {vehicle.routeName}
-          </p>
-        </div>
 
-        <div className="flex shrink-0 items-center gap-1">
-          {onFocusVehicle ? (
+          {/* Line 2: Inline monospace telemetry strip (speed · 40px fuel bar + % · stop + ETA) */}
+          <div
+            className={`mt-1 flex items-center gap-1.5 font-mono text-[11px] leading-4 tabular-nums ${mutedTextClass}`}
+          >
+            <span
+              className={`shrink-0 font-semibold ${
+                congested
+                  ? criticalTextClass
+                  : dark
+                    ? "text-slate-100"
+                    : "text-fpt-navy"
+              }`}
+            >
+              {vehicle.speedKmh.toFixed(1)} km/h
+            </span>
+
+            <span aria-hidden="true" className={subtleTextClass}>
+              ·
+            </span>
+
+            <span className="inline-flex shrink-0 items-center gap-1">
+              <span
+                className={`inline-block h-1.5 w-10 overflow-hidden rounded-full ${
+                  dark ? "bg-slate-700" : "bg-slate-200"
+                }`}
+                role="progressbar"
+                aria-label={`Mức nhiên liệu xe ${vehicle.vehicleCode}`}
+                aria-valuenow={Math.round(clampedFuel)}
+                aria-valuemin={0}
+                aria-valuemax={100}
+              >
+                <span
+                  className={`block h-full w-full origin-left rounded-full transition-transform duration-200 ${fuelBarColor}`}
+                  style={{ transform: `scaleX(${clampedFuel / 100})` }}
+                />
+              </span>
+              <span
+                className={`font-semibold ${
+                  outOfFuel || lowFuel ? criticalTextClass : ""
+                }`}
+              >
+                {vehicle.fuelLevelPct.toFixed(1)}%
+              </span>
+            </span>
+
+            <span aria-hidden="true" className={subtleTextClass}>
+              ·
+            </span>
+
+            <span
+              className="min-w-0 truncate"
+              title={`Trạm #${vehicle.currentStopOrder} · ${nextStopLabel} (${etaText})`}
+            >
+              Trạm #{vehicle.currentStopOrder} · {nextStopLabel}
+            </span>
+            {etaText !== "--" ? (
+              <span className={`shrink-0 font-semibold ${accentTextClass}`}>
+                ({etaText.replace(" phút", "p")})
+              </span>
+            ) : null}
+          </div>
+        </button>
+
+        {/* Right direct 44x44 controls */}
+        <div className="flex shrink-0 items-center gap-0.5">
+          {outOfFuel ? (
+            <Button
+              variant="danger"
+              size="sm"
+              dark={dark}
+              onClick={() => onRefuelFull(vehicle.tripId)}
+              aria-label={`Đổ đầy 100% xăng cho xe ${vehicle.vehicleCode}`}
+              className="px-2.5 font-mono text-[11px] tabular-nums"
+            >
+              <Fuel className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
+              <span>Đổ 100%</span>
+            </Button>
+          ) : isActive ? (
             <Button
               variant="ghost"
               size="icon"
               dark={dark}
-              onClick={() => onFocusVehicle(vehicle.tripId)}
-              aria-label={`Chọn xe ${vehicle.vehicleCode} trên bản đồ`}
-              title="Chọn trên bản đồ"
+              onClick={() => onPause(vehicle.tripId)}
+              aria-label={`Tạm dừng xe ${vehicle.vehicleCode}`}
+              title={`Tạm dừng xe ${vehicle.vehicleCode}`}
             >
-              <Crosshair className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
+              <Pause className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
             </Button>
-          ) : null}
-          {onToggleFollow ? (
+          ) : (
             <Button
-              variant={isFollowed ? "primary" : "ghost"}
+              variant="ghost"
               size="icon"
               dark={dark}
-              onClick={() => onToggleFollow(vehicle.tripId)}
-              aria-label={
-                isFollowed
-                  ? `Hủy bám theo xe ${vehicle.vehicleCode}`
-                  : `Bám theo xe ${vehicle.vehicleCode}`
-              }
-              title={isFollowed ? "Đang bám theo" : "Bám theo xe"}
+              onClick={() => onStart(vehicle.tripId)}
+              aria-label={`Chạy xe ${vehicle.vehicleCode}`}
+              title={`Chạy xe ${vehicle.vehicleCode}`}
+              className="text-fpt-orange hover:text-fpt-orange-hover"
             >
-              <LocateFixed className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
+              <Play className="h-4 w-4" strokeWidth={2} aria-hidden="true" />
+            </Button>
+          )}
+
+          {onToggleExpand ? (
+            <Button
+              variant="ghost"
+              size="icon"
+              dark={dark}
+              onClick={() => onToggleExpand(vehicle.tripId)}
+              aria-expanded={isExpanded}
+              aria-controls={`vehicle-drawer-${vehicle.tripId}`}
+              aria-label={
+                isExpanded
+                  ? `Thu gọn điều khiển xe ${vehicle.vehicleCode}`
+                  : `Mở rộng điều khiển xe ${vehicle.vehicleCode}`
+              }
+              title={isExpanded ? "Thu gọn" : "Mở rộng điều khiển"}
+            >
+              <ChevronDown
+                className={`h-4 w-4 transition-transform duration-200 ${
+                  isExpanded ? "rotate-180" : ""
+                }`}
+                strokeWidth={1.75}
+                aria-hidden="true"
+              />
             </Button>
           ) : null}
         </div>
       </div>
 
-      {/* Live telemetry metrics: speed, fuel bar, stop order & next stop */}
-      <div className="mt-2.5 grid grid-cols-2 gap-2.5 text-xs">
-        <div
-          className={`rounded-xl border px-2.5 py-2 ${
-            dark
-              ? "border-glass-border bg-slate-900/50"
-              : "border-whisper-border bg-canvas"
-          }`}
-        >
-          <div
-            className={`flex items-center gap-1 text-[11px] ${
-              dark ? "text-slate-400" : "text-caption-slate"
-            }`}
-          >
-            <Gauge className="h-3 w-3" strokeWidth={1.75} aria-hidden="true" />
-            <span>Tốc độ</span>
-          </div>
-          <p
-            className={`mt-0.5 font-mono text-sm font-semibold tabular-nums ${
-              congested ? "text-status-critical" : ""
-            }`}
-          >
-            {vehicle.speedKmh.toFixed(1)} km/h
-          </p>
-        </div>
-
-        <div
-          className={`rounded-xl border px-2.5 py-2 ${
-            dark
-              ? "border-glass-border bg-slate-900/50"
-              : "border-whisper-border bg-canvas"
-          }`}
-        >
-          <div className="flex items-center justify-between gap-1 text-[11px]">
-            <span
-              className={`flex items-center gap-1 ${
-                dark ? "text-slate-400" : "text-caption-slate"
-              }`}
-            >
-              <Fuel className="h-3 w-3" strokeWidth={1.75} aria-hidden="true" />
-              <span>Nhiên liệu</span>
-            </span>
-            <span
-              className={`font-mono font-semibold tabular-nums ${
-                outOfFuel || lowFuel ? "text-status-critical" : ""
-              }`}
-            >
-              {vehicle.fuelLevelPct.toFixed(1)}%
-            </span>
-          </div>
-          <div
-            className={`mt-1.5 h-2 w-full overflow-hidden rounded-full ${
-              dark ? "bg-slate-800" : "bg-slate-200"
-            }`}
-            role="progressbar"
-            aria-label={`Mức nhiên liệu xe ${vehicle.vehicleCode}`}
-            aria-valuenow={Math.round(clampedFuel)}
-            aria-valuemin={0}
-            aria-valuemax={100}
-          >
-            <div
-              className={`h-full w-full origin-left rounded-full transition-transform duration-200 ${fuelBarColor}`}
-              style={{ transform: `scaleX(${clampedFuel / 100})` }}
-            />
-          </div>
-        </div>
-      </div>
-
-      <div
-        className={`mt-2 flex items-center justify-between gap-2 text-xs ${
-          dark ? "text-slate-300" : "text-muted-slate"
-        }`}
-      >
-        <div className="flex min-w-0 items-center gap-1.5">
-          <MapPin className="h-3.5 w-3.5 shrink-0 text-fpt-orange" strokeWidth={1.75} aria-hidden="true" />
-          <span className="shrink-0 font-mono text-[11px] font-semibold tabular-nums">
-            Trạm #{vehicle.currentStopOrder}
-          </span>
-          <span aria-hidden="true">·</span>
-          <span className="truncate">{vehicle.nextStopName ?? "Điểm cuối"}</span>
-        </div>
-        <span className="shrink-0 font-mono text-[11px] font-semibold tabular-nums text-fpt-orange">
-          {formatEtaVi(vehicle.etaToNextStopSec)}
-        </span>
-      </div>
-
-      {/* Scheduled trip switcher in LIVE mode when multiple trips share this vehicleCode */}
-      {showTripSwitcher ? (
-        <div className="mt-2.5">
-          <label
-            htmlFor={`trip-switch-${vehicle.vehicleCode}`}
-            className={`mb-1 block text-[11px] font-semibold ${
-              dark ? "text-slate-400" : "text-caption-slate"
-            }`}
-          >
-            Chuyến lịch trình của Xe {vehicle.vehicleCode} ({scheduledTrips.length} chuyến)
-          </label>
-          <select
-            id={`trip-switch-${vehicle.vehicleCode}`}
-            value={vehicle.tripId}
-            onChange={(event) =>
-              onSelectScheduledTrip?.(vehicle.vehicleCode, event.target.value)
-            }
-            className={`min-h-[44px] w-full rounded-xl border px-2.5 py-1.5 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fpt-orange ${
-              dark
-                ? "border-glass-border bg-fpt-navy text-slate-50 [color-scheme:dark]"
-                : "border-whisper-border bg-surface text-fpt-navy [color-scheme:light]"
-            }`}
-          >
-            {scheduledTrips.map((trip) => {
-              const depMs = Date.parse(trip.departureTime);
-              const depLabel = Number.isFinite(depMs)
-                ? `${formatUtc7Time(depMs, false)} UTC+7`
-                : "";
-              return (
-                <option
-                  key={trip.tripId}
-                  value={trip.tripId}
-                  className={dark ? "bg-fpt-navy text-slate-50" : "bg-surface text-fpt-navy"}
-                >
-                  {trip.routeCode}
-                  {depLabel ? ` · ${depLabel}` : ""} — {trip.routeName}
-                </option>
-              );
-            })}
-          </select>
-        </div>
-      ) : null}
-
-      {/* Prominent out-of-fuel halt alert + 1-click recovery */}
-      {outOfFuel ? (
+      {/* Collapsed out-of-fuel 1-line alert bar so 0% halt is impossible to miss */}
+      {outOfFuel && !isExpanded ? (
         <div
           role="alert"
-          className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#dc2626]/40 bg-[#dc2626]/15 px-3 py-2"
+          className={`mt-1.5 flex items-center justify-between gap-2 border-t pt-1.5 text-xs ${
+            dark ? "border-[#dc2626]/35" : "border-[#dc2626]/25"
+          }`}
         >
-          <div className="flex items-center gap-1.5 text-xs font-semibold text-[#fca5a5]">
-            <AlertTriangle className="h-4 w-4 shrink-0 text-status-critical" strokeWidth={1.75} aria-hidden="true" />
-            <span className={dark ? "text-[#fca5a5]" : "text-status-critical"}>
-              Hết xăng (0%) — Xe đã dừng hẳn
-            </span>
-          </div>
+          <span className={`flex min-w-0 items-center gap-1.5 font-semibold ${criticalTextClass}`}>
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+            <span className="truncate">Hết xăng (0%) — Xe đã dừng hẳn</span>
+          </span>
           <Button
             variant="primary"
             size="sm"
             dark={dark}
             onClick={() => onRefuelFull(vehicle.tripId)}
+            className="shrink-0"
           >
             <Fuel className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
             Đổ đầy 100%
@@ -331,73 +351,176 @@ export function VehicleControlCard({
         </div>
       ) : null}
 
-      {/* Per-vehicle simulation & incident controls */}
-      <div className="mt-2.5 grid grid-cols-2 gap-1.5 sm:grid-cols-3">
-        {isActive ? (
-          <Button
-            variant="secondary"
-            size="sm"
-            dark={dark}
-            onClick={() => onPause(vehicle.tripId)}
-          >
-            <Pause className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
-            Tạm dừng
-          </Button>
-        ) : (
-          <Button
-            variant="primary"
-            size="sm"
-            dark={dark}
-            onClick={() => onStart(vehicle.tripId)}
-            disabled={outOfFuel}
-          >
-            <Play className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
-            Chạy
-          </Button>
-        )}
-
-        <Button
-          variant="secondary"
-          size="sm"
-          dark={dark}
-          onClick={() => onRestart(vehicle.tripId)}
+      {/* Expandable per-vehicle action drawer */}
+      {isExpanded ? (
+        <div
+          id={`vehicle-drawer-${vehicle.tripId}`}
+          className={`mt-2 space-y-2.5 border-t pt-2.5 ${dividerClass}`}
         >
-          <RotateCcw className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
-          Chạy lại
-        </Button>
+          {/* Full route name & next stop summary */}
+          <div className="flex items-baseline justify-between gap-2 text-xs">
+            <p className={`min-w-0 truncate font-medium ${mutedTextClass}`} title={vehicle.routeName}>
+              {vehicle.routeName}
+            </p>
+            <span className={`shrink-0 font-mono text-[11px] font-semibold tabular-nums ${accentTextClass}`}>
+              {etaText}
+            </span>
+          </div>
 
-        <Button
-          variant={vehicle.manualTrafficJam ? "danger" : "secondary"}
-          size="sm"
-          dark={dark}
-          aria-pressed={vehicle.manualTrafficJam}
-          onClick={() => onToggleTrafficJam(vehicle.tripId)}
-        >
-          <AlertTriangle className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
-          {vehicle.manualTrafficJam ? "Hết kẹt xe" : "Kẹt xe"}
-        </Button>
+          {/* Out-of-fuel halt alert inside drawer */}
+          {outOfFuel ? (
+            <div
+              role="alert"
+              className={`flex flex-wrap items-center justify-between gap-2 border-y py-2 text-xs ${
+                dark
+                  ? "border-[#dc2626]/40 bg-[#dc2626]/12 -mx-3.5 px-3.5"
+                  : "border-[#dc2626]/25 bg-[#dc2626]/8 -mx-3.5 px-3.5"
+              }`}
+            >
+              <span className={`flex items-center gap-1.5 font-semibold ${criticalTextClass}`}>
+                <AlertTriangle className="h-4 w-4 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+                <span>Hết xăng (0%) — Xe đã dừng hẳn</span>
+              </span>
+              <Button
+                variant="primary"
+                size="sm"
+                dark={dark}
+                onClick={() => onRefuelFull(vehicle.tripId)}
+              >
+                <Fuel className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
+                Đổ đầy 100%
+              </Button>
+            </div>
+          ) : null}
 
-        <Button
-          variant="danger"
-          size="sm"
-          dark={dark}
-          onClick={() => onTriggerLowFuel(vehicle.tripId)}
-        >
-          <Fuel className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
-          Sắp hết xăng (10%)
-        </Button>
+          {/* Tight 4-button incident & reset grid */}
+          <div className="grid grid-cols-2 gap-1.5">
+            <Button
+              variant={vehicle.manualTrafficJam ? "danger" : "secondary"}
+              size="sm"
+              dark={dark}
+              aria-pressed={vehicle.manualTrafficJam}
+              onClick={() => onToggleTrafficJam(vehicle.tripId)}
+            >
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+              <span className="truncate">
+                {vehicle.manualTrafficJam ? "Hết kẹt xe" : "Kẹt xe"}
+              </span>
+            </Button>
 
-        <Button
-          variant="secondary"
-          size="sm"
-          dark={dark}
-          className="col-span-1 sm:col-span-2"
-          onClick={() => onRefuelFull(vehicle.tripId)}
-        >
-          <Fuel className="h-3.5 w-3.5 text-status-live" strokeWidth={1.75} aria-hidden="true" />
-          Đổ đầy 100%
-        </Button>
-      </div>
+            <Button
+              variant="danger"
+              size="sm"
+              dark={dark}
+              onClick={() => onTriggerLowFuel(vehicle.tripId)}
+            >
+              <Fuel className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+              <span className="truncate">Sắp hết xăng (10%)</span>
+            </Button>
+
+            <Button
+              variant="secondary"
+              size="sm"
+              dark={dark}
+              onClick={() => onRefuelFull(vehicle.tripId)}
+            >
+              <Fuel
+                className={`h-3.5 w-3.5 shrink-0 ${
+                  dark ? "text-[#4ade80]" : "text-[#15803d]"
+                }`}
+                strokeWidth={1.75}
+                aria-hidden="true"
+              />
+              <span className="truncate">Đổ đầy 100%</span>
+            </Button>
+
+            <Button
+              variant="secondary"
+              size="sm"
+              dark={dark}
+              onClick={() => onRestart(vehicle.tripId)}
+            >
+              <RotateCcw className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+              <span className="truncate">Chạy lại</span>
+            </Button>
+          </div>
+
+          {/* Inline camera row: Focus on map + Follow Bus */}
+          {onFocusVehicle || onToggleFollow ? (
+            <div className="grid grid-cols-2 gap-1.5">
+              {onFocusVehicle ? (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  dark={dark}
+                  onClick={() => onFocusVehicle(vehicle.tripId)}
+                  className={`border ${dividerClass}`}
+                >
+                  <Crosshair className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+                  <span className="truncate">Xem trên bản đồ</span>
+                </Button>
+              ) : null}
+
+              {onToggleFollow ? (
+                <Button
+                  variant={isFollowed ? "primary" : "ghost"}
+                  size="sm"
+                  dark={dark}
+                  aria-pressed={isFollowed}
+                  onClick={() => onToggleFollow(vehicle.tripId)}
+                  className={isFollowed ? "" : `border ${dividerClass}`}
+                >
+                  <LocateFixed className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+                  <span className="truncate">
+                    {isFollowed ? "Đang bám" : "Bám theo xe"}
+                  </span>
+                </Button>
+              ) : null}
+            </div>
+          ) : null}
+
+          {/* Compact LIVE scheduled trip switcher when multiple trips share vehicleCode */}
+          {showTripSwitcher ? (
+            <div className={`border-t pt-2 ${dividerClass}`}>
+              <label
+                htmlFor={`trip-switch-${vehicle.vehicleCode}`}
+                className={`mb-1 block text-[11px] font-semibold ${subtleTextClass}`}
+              >
+                Chuyến lịch trình Xe {vehicle.vehicleCode} ({scheduledTrips.length} chuyến)
+              </label>
+              <select
+                id={`trip-switch-${vehicle.vehicleCode}`}
+                value={vehicle.tripId}
+                onChange={(event) =>
+                  onSelectScheduledTrip?.(vehicle.vehicleCode, event.target.value)
+                }
+                className={`min-h-[44px] w-full rounded-xl border px-2.5 py-1.5 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fpt-orange ${
+                  dark
+                    ? "border-glass-border bg-fpt-navy text-slate-50 [color-scheme:dark]"
+                    : "border-whisper-border bg-surface text-fpt-navy [color-scheme:light]"
+                }`}
+              >
+                {scheduledTrips.map((trip) => {
+                  const depMs = Date.parse(trip.departureTime);
+                  const depLabel = Number.isFinite(depMs)
+                    ? `${formatUtc7Time(depMs, false)} UTC+7`
+                    : "";
+                  return (
+                    <option
+                      key={trip.tripId}
+                      value={trip.tripId}
+                      className={dark ? "bg-fpt-navy text-slate-50" : "bg-surface text-fpt-navy"}
+                    >
+                      {trip.routeCode}
+                      {depLabel ? ` · ${depLabel}` : ""} — {trip.routeName}
+                    </option>
+                  );
+                })}
+              </select>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
     </div>
   );
 }
