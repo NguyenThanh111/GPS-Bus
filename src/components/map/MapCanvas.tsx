@@ -10,6 +10,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { applyVietnamSovereigntyOverlay } from "@/lib/vietnamMapOverlay";
 
 export type MapTheme = "light" | "dark";
 
@@ -151,6 +152,7 @@ export function MapCanvas({
     }
 
     const handleStyleLoad = () => {
+      applyVietnamSovereigntyOverlay(map, appliedThemeRef.current);
       if (pendingCameraRef.current) {
         const saved = pendingCameraRef.current;
         pendingCameraRef.current = null;
