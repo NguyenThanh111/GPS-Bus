@@ -39,13 +39,30 @@ export function filterEmbedVehicles(
     return [...vehicles];
   }
 
-  return vehicles.filter((vehicle) => {
+  const strictMatches = vehicles.filter((vehicle) => {
     if (tripId && vehicle.tripId !== tripId) return false;
     if (vehicleCode && vehicle.vehicleCode.trim().toLowerCase() !== vehicleCode) {
       return false;
     }
     return true;
   });
+
+  if (strictMatches.length > 0) {
+    return strictMatches;
+  }
+
+  // Cross-environment fallback (e.g. local F-BUS DB UUIDs embedding Vercel GPS-Bus on Render DB):
+  // if tripId does not exist in this fleet at all, fall back to deterministic vehicleCode match.
+  if (tripId && vehicleCode) {
+    const tripExistsInFleet = vehicles.some((vehicle) => vehicle.tripId === tripId);
+    if (!tripExistsInFleet) {
+      return vehicles.filter(
+        (vehicle) => vehicle.vehicleCode.trim().toLowerCase() === vehicleCode,
+      );
+    }
+  }
+
+  return [];
 }
 
 export function buildEmbedTelemetryMessage(

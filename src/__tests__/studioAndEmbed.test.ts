@@ -8,6 +8,7 @@ import {
   EMBED_POSTMESSAGE_TYPE,
   filterEmbedVehicles,
 } from "@/lib/embedProtocol";
+import { buildFleetSnapshotFromFbusPayload } from "@/lib/fbusLiveFallback";
 import { buildRouteKey, MOCK_ACTIVE_TRIPS, THUDUC_STOPS_BY_ID } from "@/data/thuduc-stops";
 import {
   getThuDucTripIds,
@@ -231,6 +232,60 @@ describe("/embed filtering & postMessage bridge schema (Phần C.2)", () => {
     expect(
       filterEmbedVehicles(fleet, { tripId: "uuid-1", vehicleCode: "02" }),
     ).toEqual([]);
+    // Cross-DB fallback: when tripId does not exist in this fleet at all, match deterministic vehicleCode
+    expect(
+      filterEmbedVehicles(fleet, { tripId: "local-only-uuid", vehicleCode: "02" }).map(
+        (v) => v.tripId,
+      ),
+    ).toEqual(["uuid-2"]);
+  });
+
+  it("builds a valid LIVE FleetSnapshot fallback directly from F-BUS live-fleet payload", () => {
+    const nowMs = Date.parse("2026-12-03T01:05:00.000Z");
+    const vgp = THUDUC_STOPS_BY_ID["LOC-VGP"];
+    const fptu = THUDUC_STOPS_BY_ID["LOC-FPTU"];
+
+    const snapshot = buildFleetSnapshotFromFbusPayload(
+      {
+        trips: [
+          {
+            tripId: "fbus-live-1",
+            routeCode: "FB-02-IN",
+            routeName: "Vinhomes Grand Park → FPTU",
+            vehicleCode: "FPT-02",
+            avgSpeedKmh: 38,
+            fuelCostPerKm: 3200,
+            lat: 10.842,
+            lng: 106.825,
+            speedKmh: 32,
+            fuelLevelPct: 76,
+            currentStopOrder: 1,
+            headingDeg: 265,
+            hasLiveTelemetry: true,
+            departureTime: "2026-12-03T01:00:00.000Z",
+            stops: [
+              { ...vgp, stopOrder: 1, distanceFromStartKm: 0 },
+              { ...fptu, stopOrder: 2, distanceFromStartKm: 4.5 },
+            ],
+          },
+        ],
+      },
+      nowMs,
+    );
+
+    expect(snapshot).not.toBeNull();
+    expect(snapshot?.dataSourceMode).toBe("LIVE");
+    expect(snapshot?.routes).toHaveLength(1);
+    expect(snapshot?.vehicles).toHaveLength(1);
+    expect(snapshot?.vehicles[0]).toMatchObject({
+      tripId: "fbus-live-1",
+      vehicleCode: "FPT-02",
+      status: "RUNNING",
+      speedKmh: 32,
+      fuelLevelPct: 76,
+      headingDeg: 265,
+      nextStopName: fptu.name,
+    });
   });
 
   it("serializes GPS_BUS_TELEMETRY_UPDATE matching docs/ba/03-spec.md Phần C.2 exactly", () => {
