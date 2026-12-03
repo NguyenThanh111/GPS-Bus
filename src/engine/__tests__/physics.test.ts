@@ -257,12 +257,16 @@ describe("physics engine & ETA", () => {
     expect(loopOn.finalState.currentStopOrder).toBe(2);
     expect(loopOn.finalState.remainingDwellSec).toBe(0);
 
-    // Auto-Loop OFF: transitions to COMPLETED and excluded from active pings
+    // Auto-Loop OFF: transitions to COMPLETED, emits 1 final COMPLETED ping, then excluded from active pings
     const loopOff = runFullTrip(false);
     expect(loopOff.finalState.status).toBe("COMPLETED");
     expect(loopOff.finalState.speedKmh).toBe(0);
     expect(loopOff.finalState.etaToNextStopSec).toBeNull();
     expect(loopOff.finalState.headingDeg).toBe(expectedTerminalHeading);
+    const finalTerminalPings = loopOff.engine.getActivePingPayloads();
+    expect(finalTerminalPings).toHaveLength(1);
+    expect(finalTerminalPings[0].status).toBe("COMPLETED");
+    expect(finalTerminalPings[0].speedKmh).toBe(0);
     expect(loopOff.engine.getActivePingPayloads()).toHaveLength(0);
   });
 
@@ -751,15 +755,20 @@ describe("physics engine & ETA", () => {
       expect(lastPingBatch.payload.snapshot.vehicles).toHaveLength(3);
       expect(lastPingBatch.payload.snapshot.routes).toHaveLength(3);
 
-      // Strictly 8 TelemetryPingPayload fields
+      // 8 core TelemetryPingPayload fields + 5 extended state/OSRM progress fields
       const payloadKeys = Object.keys(lastPingBatch.payload.pings[0]).sort();
       expect(payloadKeys).toEqual([
         "currentStopOrder",
+        "dispatchPhase",
         "fuelLevelPct",
         "headingDeg",
         "lat",
         "lng",
+        "progressKm",
+        "remainingDwellSec",
         "speedKmh",
+        "status",
+        "totalDistanceKm",
         "tripId",
         "vehicleCode",
       ]);

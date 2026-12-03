@@ -50,6 +50,11 @@ export interface TelemetryPingPayload {
   fuelLevelPct: number;
   currentStopOrder: number;
   headingDeg: number; // Integer 0..359
+  status?: VehicleRunStatus;
+  dispatchPhase?: VehicleDispatchPhase;
+  progressKm?: number;
+  totalDistanceKm?: number;
+  remainingDwellSec?: number;
 }
 
 export type VehicleRunStatus = "IDLE" | "RUNNING" | "PAUSED" | "DWELLING" | "COMPLETED";

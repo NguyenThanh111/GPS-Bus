@@ -336,11 +336,17 @@ export function toTelemetryPingPayload(state: VehicleSimState): TelemetryPingPay
     fuelLevelPct: state.fuelLevelPct,
     currentStopOrder: state.currentStopOrder,
     headingDeg: state.headingDeg,
+    status: state.status,
+    ...(state.dispatchPhase ? { dispatchPhase: state.dispatchPhase } : {}),
+    progressKm: state.progressKm,
+    totalDistanceKm: state.totalDistanceKm,
+    remainingDwellSec: state.remainingDwellSec,
   };
 }
 
 export class SimulationEngine {
   private readonly vehicles = new Map<string, InternalVehicleRecord>();
+  private readonly pendingTerminalPings = new Map<string, TelemetryPingPayload>();
   private readonly hotspots: readonly TrafficHotspot[];
   private readonly trafficLights: readonly TrafficLight[];
   private readonly enableSpeedVariation: boolean;
@@ -1135,10 +1141,46 @@ export class SimulationEngine {
     };
   }
 
+  private enqueueTerminalCompletionPing(
+    rec: InternalVehicleRecord,
+    nextDispatchPhase: VehicleDispatchPhase,
+  ): void {
+    if (rec.trip.isStandby) return;
+    const endKm = rec.forwardLeg.indexed.totalDistanceKm;
+    const endSample = samplePolylineAtKm(rec.forwardLeg.indexed, endKm);
+    const lastStopOrder =
+      rec.forwardLeg.stops[rec.forwardLeg.stops.length - 1]?.stopOrder ?? rec.currentStopOrder;
+
+    this.pendingTerminalPings.set(rec.trip.tripId, {
+      tripId: rec.trip.tripId,
+      vehicleCode: rec.trip.vehicleCode,
+      lat: endSample.lat,
+      lng: endSample.lng,
+      speedKmh: 0,
+      fuelLevelPct: formatFuelPct(rec.internalFuelLevelPct),
+      currentStopOrder: lastStopOrder,
+      headingDeg: endSample.headingDeg,
+      status: "COMPLETED",
+      dispatchPhase: nextDispatchPhase,
+      progressKm: endKm,
+      totalDistanceKm: endKm,
+      remainingDwellSec: 0,
+    });
+  }
+
   public getActivePingPayloads(): TelemetryPingPayload[] {
     const pings: TelemetryPingPayload[] = [];
+    const emittedTripIds = new Set<string>();
+
+    // Always drain final COMPLETED arrival pings first so F-BUS DB never freezes mid-route
+    for (const [tripId, terminalPing] of this.pendingTerminalPings.entries()) {
+      pings.push(terminalPing);
+      emittedTripIds.add(tripId);
+    }
+    this.pendingTerminalPings.clear();
+
     for (const rec of this.vehicles.values()) {
-      if (rec.trip.isStandby) continue;
+      if (rec.trip.isStandby || emittedTripIds.has(rec.trip.tripId)) continue;
       if (this.realWorldMode) {
         if (
           rec.dispatchPhase === "DEADHEAD_TO_ORIGIN" ||
@@ -1192,7 +1234,8 @@ export class SimulationEngine {
     }
 
     if (rec.status === "DWELLING") {
-      rec.remainingDwellSec = Math.max(0, rec.remainingDwellSec - dtSimSec);
+      const currentDwell = Number.isFinite(rec.remainingDwellSec) ? rec.remainingDwellSec : 0;
+      rec.remainingDwellSec = Math.max(0, currentDwell - dtSimSec);
       if (rec.remainingDwellSec <= DWELL_EPSILON_SEC) {
         // ponytail: atomic dwell-exit transition without sub-tick movement splitting
         rec.remainingDwellSec = 0;
@@ -1206,6 +1249,7 @@ export class SimulationEngine {
               rec.internalFuelLevelPct = FULL_FUEL_PCT;
             }
             if (rec.realWorldTimeline?.startsAtFptu) {
+              this.enqueueTerminalCompletionPing(rec, "RETURNING_TO_DEPOT");
               // OUT trip ended at outer terminal: drive empty back to FPTU Campus depot
               rec.dispatchPhase = "RETURNING_TO_DEPOT";
               rec.returningToDepot = true;
@@ -1217,10 +1261,12 @@ export class SimulationEngine {
               rec.haltedAtTerminalAfterDwell = false;
               rec.status = "RUNNING";
             } else {
+              this.enqueueTerminalCompletionPing(rec, "DEPOT_IDLE");
               // IN trip ended right at FPTU Campus: park in depot bay & auto-refuel 100%
               this.parkAtOriginDepot(rec);
             }
           } else if (!this.autoLoop) {
+            this.enqueueTerminalCompletionPing(rec, rec.dispatchPhase);
             rec.status = "COMPLETED";
             rec.haltedAtTerminalAfterDwell = false;
           } else if (rec.internalFuelLevelPct > 0) {
@@ -1356,10 +1402,35 @@ export class SimulationEngine {
       rec.internalFuelLevelPct = remainingFuel <= FUEL_ZERO_EPSILON ? 0 : remainingFuel;
     }
 
-    // Fallback completion/loop for degenerate 0-length or already-at-end routes
-    if (rec.progressKm >= rec.indexed.totalDistanceKm && rec.indexed.totalDistanceKm === 0) {
-      if (!this.autoLoop) {
-        rec.status = "COMPLETED";
+    // Fallback completion/dwell guard: prevent any bus from ever stalling in RUNNING at end-of-polyline
+    if (rec.progressKm + PROGRESS_EPSILON_KM >= rec.indexed.totalDistanceKm) {
+      rec.progressKm = rec.indexed.totalDistanceKm;
+      if (rec.indexed.totalDistanceKm === 0) {
+        if (!this.autoLoop) {
+          rec.status = "COMPLETED";
+        }
+      } else if (this.realWorldMode && rec.dispatchPhase === "DEADHEAD_TO_ORIGIN") {
+        rec.isReturning = false;
+        this.applyActiveLeg(rec);
+        rec.progressKm = 0;
+        rec.currentStopOrder = rec.stops[0]?.stopOrder ?? 1;
+        rec.remainingDwellSec = 0;
+        rec.haltedAtTerminalAfterDwell = false;
+        const departureMs = rec.realWorldTimeline?.departureMs ?? Infinity;
+        if (this.simulatedEpochMs >= departureMs) {
+          rec.dispatchPhase = "IN_SERVICE";
+          rec.currentStopOrder = rec.stops[1]?.stopOrder ?? rec.stops[0]?.stopOrder ?? 1;
+          rec.status = "RUNNING";
+        } else {
+          rec.dispatchPhase = "STAGING_AT_ORIGIN";
+          rec.status = "IDLE";
+        }
+      } else if (rec.returningToDepot) {
+        this.parkAtOriginDepot(rec);
+      } else {
+        rec.status = "DWELLING";
+        rec.currentStopOrder = rec.stops[rec.stops.length - 1]?.stopOrder ?? rec.currentStopOrder;
+        rec.remainingDwellSec = TERMINAL_DWELL_SEC;
       }
     }
   }

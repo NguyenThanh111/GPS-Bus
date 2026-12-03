@@ -1,18 +1,54 @@
+import { buildRouteKey } from "@/data/thuduc-stops";
+import { calculateEtaToStop } from "@/engine/eta";
+import {
+  haversineKm,
+  indexPolyline,
+  projectPointOntoPolylineKm,
+  type IndexedPolyline,
+} from "@/engine/polyline";
 import { isRushHour } from "@/engine/rushHour";
 import {
   normalizeActiveTripsResponse,
   resolveFbusRequestTarget,
 } from "@/lib/fbusNormalizer";
+import {
+  applyGeometryStopDistances,
+  getCachedRouteGeometry,
+  getIndexedRouteGeometry,
+} from "@/lib/osrm";
 import type {
   FleetSnapshot,
   FleetSnapshotRoute,
   TripStop,
+  VehicleDispatchPhase,
+  VehicleRunStatus,
   VehicleSimState,
 } from "@/types/telemetry";
 
 const LIVE_FALLBACK_TIMEOUT_MS = 4500;
 const LIVE_FALLBACK_CACHE_TTL_MS = 350;
 const LOW_FUEL_PCT = 15;
+export const STALE_TELEMETRY_MS = 90_000;
+const POLYLINE_PROJECTION_MAX_OFFSET_KM = 0.15;
+const TERMINAL_SNAP_EPSILON_KM = 0.025;
+const STOP_DWELL_PROXIMITY_KM = 0.03;
+
+const VALID_RUN_STATUSES = new Set<VehicleRunStatus>([
+  "IDLE",
+  "RUNNING",
+  "PAUSED",
+  "DWELLING",
+  "COMPLETED",
+]);
+
+const VALID_DISPATCH_PHASES = new Set<VehicleDispatchPhase>([
+  "STANDBY_DEPOT",
+  "DEPOT_IDLE",
+  "DEADHEAD_TO_ORIGIN",
+  "STAGING_AT_ORIGIN",
+  "IN_SERVICE",
+  "RETURNING_TO_DEPOT",
+]);
 
 interface CachedFallback {
   snapshot: FleetSnapshot | null;
@@ -38,14 +74,25 @@ function readFiniteNumber(value: unknown): number | null {
   return null;
 }
 
-function haversineKm(lat1: number, lng1: number, lat2: number, lng2: number): number {
-  const toRad = (deg: number) => (deg * Math.PI) / 180;
-  const dLat = toRad(lat2 - lat1);
-  const dLng = toRad(lng2 - lng1);
-  const a =
-    Math.sin(dLat / 2) ** 2 +
-    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
-  return 6371 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+function readRunStatus(value: unknown): VehicleRunStatus | null {
+  if (typeof value !== "string") return null;
+  const upper = value.trim().toUpperCase() as VehicleRunStatus;
+  return VALID_RUN_STATUSES.has(upper) ? upper : null;
+}
+
+function readDispatchPhase(value: unknown): VehicleDispatchPhase | null {
+  if (typeof value !== "string") return null;
+  const upper = value.trim().toUpperCase() as VehicleDispatchPhase;
+  return VALID_DISPATCH_PHASES.has(upper) ? upper : null;
+}
+
+function readEpochMs(value: unknown): number | null {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string" && value.trim().length > 0) {
+    const parsed = Date.parse(value);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return null;
 }
 
 function computeTotalDistanceKm(stops: readonly TripStop[]): number {
@@ -60,19 +107,6 @@ function computeTotalDistanceKm(stops: readonly TripStop[]): number {
   return Math.max(0.1, Number(total.toFixed(3)));
 }
 
-function computeStopDistanceKm(stops: readonly TripStop[], index: number): number {
-  const stop = stops[index];
-  if (!stop) return 0;
-  if (stop.distanceFromStartKm > 0 || index === 0) {
-    return stop.distanceFromStartKm;
-  }
-  let acc = 0;
-  for (let i = 1; i <= index; i += 1) {
-    acc += haversineKm(stops[i - 1].lat, stops[i - 1].lng, stops[i].lat, stops[i].lng);
-  }
-  return Number(acc.toFixed(3));
-}
-
 function extractRawTrips(payload: unknown): Record<string, unknown>[] {
   const list = Array.isArray(payload)
     ? payload
@@ -82,9 +116,51 @@ function extractRawTrips(payload: unknown): Record<string, unknown>[] {
   return list.map(asRecord).filter((item): item is Record<string, unknown> => item !== null);
 }
 
+function isRawTelemetryFresh(raw: Record<string, unknown> | undefined, nowMs: number): boolean {
+  if (!raw || raw.hasLiveTelemetry !== true) return false;
+  const status = readRunStatus(raw.status);
+  if (status === "COMPLETED") return true;
+  const updatedAtMs = readEpochMs(raw.telemetryUpdatedAt);
+  if (updatedAtMs === null) return true;
+  return nowMs - updatedAtMs <= STALE_TELEMETRY_MS;
+}
+
+function buildIndexedForStops(stops: readonly TripStop[]): {
+  alignedStops: TripStop[];
+  indexed: IndexedPolyline | null;
+  hasOsrmGeometry: boolean;
+} {
+  if (stops.length < 2) {
+    return { alignedStops: [...stops], indexed: null, hasOsrmGeometry: false };
+  }
+  const routeKey = buildRouteKey(stops);
+  const cachedGeom = getCachedRouteGeometry(routeKey);
+  if (cachedGeom && cachedGeom.coordinates.length >= 2) {
+    const alignedStops =
+      cachedGeom.stopDistancesKm.length === stops.length
+        ? applyGeometryStopDistances(stops, cachedGeom)
+        : [...stops];
+    const indexed = getIndexedRouteGeometry(cachedGeom);
+    if (indexed) {
+      return { alignedStops, indexed, hasOsrmGeometry: true };
+    }
+  }
+
+  try {
+    const indexed = indexPolyline(stops.map((s) => [s.lng, s.lat]));
+    const alignedStops = stops.map((s, idx) => ({
+      ...s,
+      distanceFromStartKm: indexed.cumKm[idx] ?? s.distanceFromStartKm,
+    }));
+    return { alignedStops, indexed, hasOsrmGeometry: false };
+  } catch {
+    return { alignedStops: [...stops], indexed: null, hasOsrmGeometry: false };
+  }
+}
+
 /**
- * Converts either F-BUS `/api/telemetry/live-fleet` (with real telemetry lat/lng/speed)
- * or `/api/telemetry/active-trips` (scheduled open trips) into a FleetSnapshot for `/embed`.
+ * Converts F-BUS `/api/telemetry/live-fleet` or `/api/trips/live` (shared DB telemetry)
+ * or `/api/telemetry/active-trips` into an OSRM-aligned FleetSnapshot for `/api/fleet/state` & `/embed`.
  */
 export function buildFleetSnapshotFromFbusPayload(
   rawPayload: unknown,
@@ -101,7 +177,7 @@ export function buildFleetSnapshotFromFbusPayload(
     if (id) rawByTripId.set(id, rawItem);
   }
 
-  // Deduplicate by vehicleCode, preferring trips with active live telemetry first, then nearest departure.
+  // Deduplicate by vehicleCode, preferring trips with fresh live telemetry first, then nearest departure.
   const bestByVehicle = new Map<string, (typeof normalized.allTrips)[number]>();
   for (const trip of normalized.allTrips) {
     const key = trip.vehicleCode.trim() || trip.tripId;
@@ -111,8 +187,8 @@ export function buildFleetSnapshotFromFbusPayload(
       continue;
     }
 
-    const candLive = rawByTripId.get(trip.tripId)?.hasLiveTelemetry === true;
-    const currLive = rawByTripId.get(current.tripId)?.hasLiveTelemetry === true;
+    const candLive = isRawTelemetryFresh(rawByTripId.get(trip.tripId), nowMs);
+    const currLive = isRawTelemetryFresh(rawByTripId.get(current.tripId), nowMs);
     if (candLive !== currLive) {
       if (candLive) bestByVehicle.set(key, trip);
       continue;
@@ -135,8 +211,19 @@ export function buildFleetSnapshotFromFbusPayload(
   for (const trip of selectedTrips) {
     if (trip.stops.length < 2) continue;
 
+    const { alignedStops, indexed } = buildIndexedForStops(trip.stops);
+    const totalDistanceKm = indexed
+      ? indexed.totalDistanceKm
+      : computeTotalDistanceKm(alignedStops);
+
     const raw = rawByTripId.get(trip.tripId);
-    const hasLive = raw?.hasLiveTelemetry === true;
+    const rawStatus = readRunStatus(raw?.status);
+    const rawPhase = readDispatchPhase(raw?.dispatchPhase);
+    const rawProgressKm = readFiniteNumber(raw?.progressKm);
+    const rawTotalDistKm = readFiniteNumber(raw?.totalDistanceKm);
+    const rawDwellSec = readFiniteNumber(raw?.remainingDwellSec);
+    const hasLive = isRawTelemetryFresh(raw, nowMs);
+
     const rawLat = readFiniteNumber(raw?.lat);
     const rawLng = readFiniteNumber(raw?.lng);
     const rawSpeed = readFiniteNumber(raw?.speedKmh);
@@ -144,50 +231,165 @@ export function buildFleetSnapshotFromFbusPayload(
     const rawHeading = readFiniteNumber(raw?.headingDeg);
     const rawStopOrder = readFiniteNumber(raw?.currentStopOrder);
 
-    const firstStop = trip.stops[0];
-    const lat = rawLat !== null ? rawLat : firstStop.lat;
-    const lng = rawLng !== null ? rawLng : firstStop.lng;
-    const currentStopOrder =
-      rawStopOrder !== null && Number.isInteger(rawStopOrder) && rawStopOrder >= 1
-        ? Math.min(rawStopOrder, trip.stops.length)
-        : 1;
-
-    const totalDistanceKm = computeTotalDistanceKm(trip.stops);
-    const currentStopIdx = Math.max(
-      0,
-      trip.stops.findIndex((s) => s.stopOrder >= currentStopOrder),
-    );
-    const nextStopIdx = Math.min(trip.stops.length - 1, currentStopIdx + 1);
-    const nextStop = trip.stops[nextStopIdx] ?? trip.stops[trip.stops.length - 1];
-
-    const speedKmh = hasLive ? Math.max(0, rawSpeed ?? 0) : 0;
+    const firstStop = alignedStops[0];
+    const lastStop = alignedStops[alignedStops.length - 1];
+    const lat = hasLive && rawLat !== null ? rawLat : firstStop.lat;
+    const lng = hasLive && rawLng !== null ? rawLng : firstStop.lng;
     const fuelLevelPct = Math.max(0, Math.min(100, rawFuel ?? trip.fuelLevelPct));
     const headingDeg =
-      rawHeading !== null ? ((Math.round(rawHeading) % 360) + 360) % 360 : 0;
+      hasLive && rawHeading !== null ? ((Math.round(rawHeading) % 360) + 360) % 360 : 0;
 
-    const baseStopDist = computeStopDistanceKm(trip.stops, currentStopIdx);
-    const nextStopDist = computeStopDistanceKm(trip.stops, nextStopIdx);
-    const distToNextKm = haversineKm(lat, lng, nextStop.lat, nextStop.lng);
-    const currentStop = trip.stops[currentStopIdx] ?? firstStop;
-    const distFromCurrentKm = haversineKm(currentStop.lat, currentStop.lng, lat, lng);
-    const segmentDistKm = Math.max(0, nextStopDist - baseStopDist);
-    const segSumKm = distFromCurrentKm + distToNextKm;
-    const segmentFraction =
-      hasLive && segmentDistKm > 0 && segSumKm > 0.001
-        ? Math.max(0, Math.min(1, distFromCurrentKm / segSumKm))
-        : 0;
-    const progressKm = Math.max(
-      0,
-      Math.min(totalDistanceKm, baseStopDist + segmentDistKm * segmentFraction),
-    );
-    const etaToNextStopSec =
-      hasLive && speedKmh > 1 ? Math.round((distToNextKm / speedKmh) * 3600) : null;
+    // Resolve progressKm strictly in OSRM polyline arc-length space (never clamped to shorter DB distance)
+    let progressKm = 0;
+    if (hasLive) {
+      const hasMatchingServerProgress =
+        rawProgressKm !== null &&
+        rawTotalDistKm !== null &&
+        Math.abs(rawTotalDistKm - totalDistanceKm) <= 0.08;
+
+      if (hasMatchingServerProgress) {
+        progressKm = Math.max(0, Math.min(totalDistanceKm, rawProgressKm));
+      } else if (indexed) {
+        const preferredKm =
+          rawProgressKm !== null ? Math.max(0, Math.min(totalDistanceKm, rawProgressKm)) : undefined;
+        const projected = projectPointOntoPolylineKm(indexed, lat, lng, preferredKm);
+        if (projected.distanceKm <= POLYLINE_PROJECTION_MAX_OFFSET_KM) {
+          progressKm = Math.max(0, Math.min(totalDistanceKm, projected.progressKm));
+        } else if (rawProgressKm !== null) {
+          progressKm = Math.max(0, Math.min(totalDistanceKm, rawProgressKm));
+        }
+      } else if (rawProgressKm !== null) {
+        progressKm = Math.max(0, Math.min(totalDistanceKm, rawProgressKm));
+      }
+    }
+
+    const rawSpeedSafe = hasLive ? Math.max(0, rawSpeed ?? 0) : 0;
+    const depMs = Date.parse(trip.departureTime);
+    const atPolylineEnd =
+      totalDistanceKm > 0 && progressKm >= totalDistanceKm - TERMINAL_SNAP_EPSILON_KM;
+
+    // Determine authoritative run status & dispatchPhase (explicit DB fields first, then resilient inference)
+    let status: VehicleRunStatus;
+    let dispatchPhase: VehicleDispatchPhase;
+    if (!hasLive) {
+      status = "IDLE";
+      dispatchPhase = "DEPOT_IDLE";
+    } else if (rawStatus) {
+      status = rawStatus;
+      dispatchPhase =
+        rawPhase ??
+        (rawStatus === "COMPLETED"
+          ? "DEPOT_IDLE"
+          : rawStatus === "IDLE"
+            ? "STAGING_AT_ORIGIN"
+            : "IN_SERVICE");
+    } else if (rawSpeedSafe <= 0.1) {
+      if (atPolylineEnd) {
+        status = "COMPLETED";
+        dispatchPhase = rawPhase ?? "DEPOT_IDLE";
+      } else if (Number.isFinite(depMs) && nowMs < depMs) {
+        status = "IDLE";
+        dispatchPhase = rawPhase ?? "STAGING_AT_ORIGIN";
+      } else {
+        const nearAnyStop = alignedStops.some(
+          (stop) => Math.abs(stop.distanceFromStartKm - progressKm) <= STOP_DWELL_PROXIMITY_KM,
+        );
+        if (nearAnyStop) {
+          status = "DWELLING";
+          dispatchPhase = rawPhase ?? "IN_SERVICE";
+        } else {
+          // Briefly stopped mid-segment (e.g., red traffic light)
+          status = "RUNNING";
+          dispatchPhase = rawPhase ?? "IN_SERVICE";
+        }
+      }
+    } else {
+      status = "RUNNING";
+      dispatchPhase =
+        rawPhase ??
+        (Number.isFinite(depMs) && nowMs < depMs ? "DEADHEAD_TO_ORIGIN" : "IN_SERVICE");
+    }
+
+    if (status === "COMPLETED") {
+      progressKm = totalDistanceKm;
+    }
+
+    const speedKmh =
+      status === "IDLE" || status === "COMPLETED" || status === "DWELLING" || status === "PAUSED"
+        ? 0
+        : rawSpeedSafe;
+    const remainingDwellSec =
+      status === "DWELLING" && rawDwellSec !== null ? Math.max(0, rawDwellSec) : 0;
+
+    // Resolve currentStopOrder consistent with SimulationEngine semantics:
+    // - RUNNING: target (next) stop ahead
+    // - DWELLING / COMPLETED: stop currently occupied
+    // - IDLE: origin stop (1)
+    let currentStopOrder =
+      rawStopOrder !== null && Number.isInteger(rawStopOrder) && rawStopOrder >= 1
+        ? Math.min(rawStopOrder, lastStop.stopOrder)
+        : firstStop.stopOrder;
+
+    if (status === "COMPLETED") {
+      currentStopOrder = lastStop.stopOrder;
+    } else if (status === "IDLE") {
+      currentStopOrder = firstStop.stopOrder;
+    } else if (status === "RUNNING") {
+      const targetStop = alignedStops.find((s) => s.stopOrder === currentStopOrder);
+      if (!targetStop || targetStop.distanceFromStartKm <= progressKm + 0.01) {
+        const nextAhead =
+          alignedStops.find((s) => s.distanceFromStartKm > progressKm + 0.01) ?? lastStop;
+        currentStopOrder = nextAhead.stopOrder;
+      }
+    }
+
+    let nextStop: TripStop | null = null;
+    if (status === "COMPLETED") {
+      nextStop = null;
+    } else if (status === "IDLE") {
+      nextStop = alignedStops[1] ?? firstStop;
+    } else if (status === "DWELLING") {
+      const idx = alignedStops.findIndex((s) => s.stopOrder === currentStopOrder);
+      nextStop = idx >= 0 ? (alignedStops[idx + 1] ?? null) : null;
+    } else {
+      nextStop =
+        alignedStops.find((s) => s.stopOrder === currentStopOrder) ?? lastStop;
+    }
+
+    // Compute ETA using avgSpeedKmh along OSRM polyline so red lights (speedKmh = 0) never drop ETA to null
+    let etaToNextStopSec: number | null = null;
+    if (nextStop && indexed && (status === "RUNNING" || status === "DWELLING")) {
+      etaToNextStopSec = calculateEtaToStop({
+        indexed,
+        stops: alignedStops,
+        targetStop: nextStop,
+        progressKm,
+        currentStopOrder,
+        status,
+        remainingDwellSec,
+        fuelLevelPct,
+        avgSpeedKmh: trip.avgSpeedKmh,
+        manualTrafficJam: false,
+        simulatedEpochMs: nowMs,
+      });
+    }
+
+    let secondsUntilDeparture: number | null = null;
+    if (
+      Number.isFinite(depMs) &&
+      (dispatchPhase === "DEPOT_IDLE" ||
+        dispatchPhase === "DEADHEAD_TO_ORIGIN" ||
+        dispatchPhase === "STAGING_AT_ORIGIN")
+    ) {
+      const deltaSec = Math.round((depMs - nowMs) / 1000);
+      secondsUntilDeparture = deltaSec > 0 ? deltaSec : 0;
+    }
 
     routes.push({
       tripId: trip.tripId,
       routeCode: trip.routeCode,
       routeName: trip.routeName,
-      stops: trip.stops,
+      stops: alignedStops,
     });
 
     vehicles.push({
@@ -195,15 +397,15 @@ export function buildFleetSnapshotFromFbusPayload(
       vehicleCode: trip.vehicleCode,
       routeCode: trip.routeCode,
       routeName: trip.routeName,
-      lat,
-      lng,
+      lat: status === "COMPLETED" && indexed ? indexed.lats[indexed.vertexCount - 1] : lat,
+      lng: status === "COMPLETED" && indexed ? indexed.lngs[indexed.vertexCount - 1] : lng,
       speedKmh,
       fuelLevelPct,
       currentStopOrder,
       headingDeg,
-      nextStopName: nextStop.name,
-      status: hasLive ? "RUNNING" : "IDLE",
-      remainingDwellSec: 0,
+      nextStopName: nextStop?.name ?? null,
+      status,
+      remainingDwellSec,
       progressKm,
       totalDistanceKm,
       manualTrafficJam: false,
@@ -211,6 +413,9 @@ export function buildFleetSnapshotFromFbusPayload(
       lowFuelWarning: fuelLevelPct <= LOW_FUEL_PCT,
       etaToNextStopSec,
       updatedAtMs: nowMs,
+      dispatchPhase,
+      departureTimeIso: trip.departureTime,
+      secondsUntilDeparture,
     });
   }
 
@@ -271,22 +476,30 @@ export async function fetchFbusLiveFallbackSnapshot(
     headers["X-Telemetry-Key"] = target.telemetryKey;
   }
 
-  // Prefer `/api/telemetry/live-fleet` (includes live GPS coordinates from trip_telemetry);
+  // Prefer shared F-BUS DB live-fleet endpoints (`/api/trips/live` & `/api/telemetry/live-fleet`);
   // fall back to `/api/telemetry/active-trips` if running against an older backend release.
   let payload: unknown = null;
-  const liveFleetRes = await fetchJsonWithTimeout(
-    `${target.baseUrl}/api/telemetry/live-fleet`,
-    headers,
+  const publicLiveRes = await fetchJsonWithTimeout(
+    `${target.baseUrl}/api/trips/live`,
+    { Accept: "application/json" },
   );
-  if (liveFleetRes && liveFleetRes.status === 200 && liveFleetRes.data !== null) {
-    payload = liveFleetRes.data;
+  if (publicLiveRes && publicLiveRes.status === 200 && publicLiveRes.data !== null) {
+    payload = publicLiveRes.data;
   } else {
-    const activeRes = await fetchJsonWithTimeout(
-      `${target.baseUrl}/api/telemetry/active-trips`,
+    const liveFleetRes = await fetchJsonWithTimeout(
+      `${target.baseUrl}/api/telemetry/live-fleet`,
       headers,
     );
-    if (activeRes && activeRes.status === 200 && activeRes.data !== null) {
-      payload = activeRes.data;
+    if (liveFleetRes && liveFleetRes.status === 200 && liveFleetRes.data !== null) {
+      payload = liveFleetRes.data;
+    } else {
+      const activeRes = await fetchJsonWithTimeout(
+        `${target.baseUrl}/api/telemetry/active-trips`,
+        headers,
+      );
+      if (activeRes && activeRes.status === 200 && activeRes.data !== null) {
+        payload = activeRes.data;
+      }
     }
   }
 

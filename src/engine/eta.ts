@@ -17,7 +17,7 @@ export const ETA_SEGMENT_KM = 0.1; // 100m polyline sampling resolution
 export const CONGESTED_ETA_SPEED_KMH = 8.0;
 export const INTERMEDIATE_STOP_DWELL_SEC = 5;
 export const APPROACHING_DESTINATION_METERS = 500;
-export const ARRIVED_DESTINATION_METERS = 50;
+export const ARRIVED_DESTINATION_METERS = 15;
 const DEFAULT_FALLBACK_SPEED_KMH = 40.0;
 const SEGMENT_EPSILON_KM = 1e-9;
 
@@ -169,6 +169,7 @@ export interface PassengerStopMetricsInput {
   currentStopOrder: number;
   status: VehicleRunStatus;
   dispatchPhase?: VehicleDispatchPhase;
+  speedKmh?: number;
   remainingDwellSec: number;
   fuelLevelPct: number;
   avgSpeedKmh: number;
@@ -213,6 +214,7 @@ export function computePassengerStopMetrics(
     progressKm,
     currentStopOrder,
     status,
+    speedKmh,
     remainingDwellSec,
     fuelLevelPct,
     avgSpeedKmh,
@@ -339,12 +341,9 @@ export function computePassengerStopMetrics(
         stopsRemainingToAlight = 0;
         hasArrivedAtAlight = true;
       } else {
+        // Use OSRM polyline remaining distance so roundabouts/detours never trigger premature arrival
         const routeRemMeters = Math.max(0, (alightStop.distanceFromStartKm - progressKm) * 1000);
-        const directMeters =
-          haversineKm(vehicleLat, vehicleLng, alightStop.lat, alightStop.lng) * 1000;
-        // Use polyline distance primarily, clamped with direct distance when very close
-        const effectiveMeters =
-          routeRemMeters <= 120 ? Math.min(routeRemMeters, directMeters) : routeRemMeters;
+        const effectiveMeters = routeRemMeters;
         distanceToAlightMeters = Math.round(effectiveMeters);
         stopsRemainingToAlight = Math.max(0, alightStop.stopOrder - currentStopOrder);
 
@@ -365,7 +364,8 @@ export function computePassengerStopMetrics(
           });
         }
 
-        if (effectiveMeters <= ARRIVED_DESTINATION_METERS) {
+        const isStopped = speedKmh === undefined || speedKmh <= 0.1;
+        if (effectiveMeters <= ARRIVED_DESTINATION_METERS && isStopped) {
           hasArrivedAtAlight = true;
         } else if (effectiveMeters <= APPROACHING_DESTINATION_METERS) {
           isApproachingAlight = true;
