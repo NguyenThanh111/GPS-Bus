@@ -17,6 +17,7 @@ import { useFleetEmbedSync } from "@/hooks/useFleetEmbedSync";
 import {
   applyGeometryStopDistances,
   buildFallbackRouteGeometry,
+  buildReversedRouteGeometry,
   getCachedRouteGeometry,
   getIndexedRouteGeometry,
   resolveRouteGeometry,
@@ -146,13 +147,45 @@ function getSyncGeometryForTrip(
   };
 }
 
-function buildWorkerTripInput(trip: ActiveTrip, geometry: RouteGeometry): WorkerTripInput {
+function getReversedStopsForTrip(stops: readonly ActiveTrip["stops"][number][]) {
+  return [...stops]
+    .sort((a, b) => a.stopOrder - b.stopOrder)
+    .reverse()
+    .map((stop, index) => ({
+      ...stop,
+      stopOrder: index + 1,
+    }));
+}
+
+function getSyncReturnGeometryForTrip(
+  stops: readonly ActiveTrip["stops"][number][],
+  forwardGeometry: RouteGeometry,
+): { geometry: RouteGeometry; needsAsyncUpgrade: boolean; reversedStops: ActiveTrip["stops"] } {
+  const reversedStops = getReversedStopsForTrip(stops);
+  const reverseKey = buildRouteKey(reversedStops);
+  const cached = getCachedRouteGeometry(reverseKey);
+  if (cached && cached.stopDistancesKm.length === reversedStops.length) {
+    return { geometry: cached, needsAsyncUpgrade: false, reversedStops };
+  }
+  return {
+    geometry: buildReversedRouteGeometry(forwardGeometry, reversedStops),
+    needsAsyncUpgrade: reversedStops.length >= 2,
+    reversedStops,
+  };
+}
+
+function buildWorkerTripInput(
+  trip: ActiveTrip,
+  geometry: RouteGeometry,
+  returnGeometry?: RouteGeometry,
+): WorkerTripInput {
   return {
     trip: {
       ...trip,
       stops: applyGeometryStopDistances(trip.stops, geometry),
     },
     geometry,
+    ...(returnGeometry ? { returnGeometry } : {}),
   };
 }
 
@@ -321,25 +354,48 @@ export function useSimulationController(): SimulationControllerResult {
 
       const inputs: WorkerTripInput[] = [];
       const geomUpdates: Array<[string, RouteGeometry]> = [];
-      const toUpgrade: ActiveTrip[] = [];
+      const toUpgradeForward: ActiveTrip[] = [];
+      const toUpgradeReturn: Array<{ trip: ActiveTrip; reversedStops: ActiveTrip["stops"] }> = [];
 
       for (const trip of trips) {
-        const existingGeom = routeGeometriesRef.current.get(trip.tripId);
+        const forwardKey = buildRouteKey(trip.stops);
+        const existingForward = routeGeometriesRef.current.get(forwardKey);
+        let forwardGeometry: RouteGeometry;
         if (
-          existingGeom &&
-          existingGeom.source !== "fallback" &&
-          existingGeom.stopDistancesKm.length === trip.stops.length
+          existingForward &&
+          existingForward.source !== "fallback" &&
+          existingForward.stopDistancesKm.length === trip.stops.length
         ) {
-          inputs.push(buildWorkerTripInput(trip, existingGeom));
-          continue;
+          forwardGeometry = existingForward;
+        } else {
+          const resolvedForward = getSyncGeometryForTrip(trip);
+          forwardGeometry = resolvedForward.geometry;
+          geomUpdates.push([trip.tripId, forwardGeometry], [forwardGeometry.routeKey, forwardGeometry]);
+          if (resolvedForward.needsAsyncUpgrade) {
+            toUpgradeForward.push(trip);
+          }
         }
 
-        const { geometry, needsAsyncUpgrade } = getSyncGeometryForTrip(trip);
-        inputs.push(buildWorkerTripInput(trip, geometry));
-        geomUpdates.push([trip.tripId, geometry], [geometry.routeKey, geometry]);
-        if (needsAsyncUpgrade) {
-          toUpgrade.push(trip);
+        const reversedStops = getReversedStopsForTrip(trip.stops);
+        const reverseKey = buildRouteKey(reversedStops);
+        const existingReturn = routeGeometriesRef.current.get(reverseKey);
+        let returnGeometry: RouteGeometry;
+        if (
+          existingReturn &&
+          existingReturn.source !== "fallback" &&
+          existingReturn.stopDistancesKm.length === reversedStops.length
+        ) {
+          returnGeometry = existingReturn;
+        } else {
+          const resolvedReturn = getSyncReturnGeometryForTrip(trip.stops, forwardGeometry);
+          returnGeometry = resolvedReturn.geometry;
+          geomUpdates.push([returnGeometry.routeKey, returnGeometry]);
+          if (resolvedReturn.needsAsyncUpgrade) {
+            toUpgradeReturn.push({ trip, reversedStops: resolvedReturn.reversedStops });
+          }
         }
+
+        inputs.push(buildWorkerTripInput(trip, forwardGeometry, returnGeometry));
       }
 
       mergeGeometries(geomUpdates);
@@ -351,33 +407,56 @@ export function useSimulationController(): SimulationControllerResult {
         immediatePublish,
       );
 
-      if (toUpgrade.length > 0) {
-        void Promise.all(
-          toUpgrade.map(async (trip) => {
-            const resolved = await resolveRouteGeometry(trip.stops);
-            return { trip, resolved };
-          }),
-        ).then((results) => {
+      if (toUpgradeForward.length > 0 || toUpgradeReturn.length > 0) {
+        void Promise.all([
+          Promise.all(
+            toUpgradeForward.map(async (trip) => {
+              const resolved = await resolveRouteGeometry(trip.stops);
+              return { trip, resolved };
+            }),
+          ),
+          Promise.all(
+            toUpgradeReturn.map(async ({ trip, reversedStops }) => {
+              const resolved = await resolveRouteGeometry(reversedStops);
+              return { trip, resolved };
+            }),
+          ),
+        ]).then(([forwardResults, returnResults]) => {
           if (syncGenRef.current !== gen || modeRef.current !== mode) return;
           const upgrades: Array<[string, RouteGeometry]> = [];
-          const upgradedByTripId = new Map<string, RouteGeometry>();
+          const upgradedForwardByTripId = new Map<string, RouteGeometry>();
+          const upgradedReturnByTripId = new Map<string, RouteGeometry>();
 
-          for (const { trip, resolved } of results) {
+          for (const { trip, resolved } of forwardResults) {
             if (resolved.source !== "fallback") {
               upgrades.push([trip.tripId, resolved], [resolved.routeKey, resolved]);
-              upgradedByTripId.set(trip.tripId, resolved);
+              upgradedForwardByTripId.set(trip.tripId, resolved);
             }
           }
 
-          if (upgradedByTripId.size === 0) return;
+          for (const { trip, resolved } of returnResults) {
+            if (resolved.source !== "fallback") {
+              upgrades.push([resolved.routeKey, resolved]);
+              upgradedReturnByTripId.set(trip.tripId, resolved);
+            }
+          }
+
+          if (upgradedForwardByTripId.size === 0 && upgradedReturnByTripId.size === 0) return;
           mergeGeometries(upgrades);
 
           const updatedInputs = trips.map((trip) => {
-            const geom =
-              upgradedByTripId.get(trip.tripId) ??
-              routeGeometriesRef.current.get(trip.tripId) ??
+            const forwardKey = buildRouteKey(trip.stops);
+            const forwardGeom =
+              upgradedForwardByTripId.get(trip.tripId) ??
+              routeGeometriesRef.current.get(forwardKey) ??
               getSyncGeometryForTrip(trip).geometry;
-            return buildWorkerTripInput(trip, geom);
+            const reversedStops = getReversedStopsForTrip(trip.stops);
+            const reverseKey = buildRouteKey(reversedStops);
+            const returnGeom =
+              upgradedReturnByTripId.get(trip.tripId) ??
+              routeGeometriesRef.current.get(reverseKey) ??
+              getSyncReturnGeometryForTrip(trip.stops, forwardGeom).geometry;
+            return buildWorkerTripInput(trip, forwardGeom, returnGeom);
           });
 
           postToWorker(
@@ -515,9 +594,15 @@ export function useSimulationController(): SimulationControllerResult {
 
     const seedTrips = activeTripsRef.current;
     const seedInputs = seedTrips.map((trip) => {
+      const forwardKey = buildRouteKey(trip.stops);
       const geom =
-        routeGeometriesRef.current.get(trip.tripId) ?? getSyncGeometryForTrip(trip).geometry;
-      return buildWorkerTripInput(trip, geom);
+        routeGeometriesRef.current.get(forwardKey) ?? getSyncGeometryForTrip(trip).geometry;
+      const reversedStops = getReversedStopsForTrip(trip.stops);
+      const reverseKey = buildRouteKey(reversedStops);
+      const returnGeom =
+        routeGeometriesRef.current.get(reverseKey) ??
+        getSyncReturnGeometryForTrip(trip.stops, geom).geometry;
+      return buildWorkerTripInput(trip, geom, returnGeom);
     });
     pendingImmediatePublishRef.current = true;
     worker.postMessage({
@@ -821,6 +906,32 @@ export function useSimulationController(): SimulationControllerResult {
     return [...activeTrips];
   }, [dataSourceMode, allLiveTrips, activeTrips]);
 
+  const activeRoutesSig = snapshot.routes
+    .map(
+      (route) =>
+        `${route.tripId}:${route.routeCode}:${route.stops.length}:${route.stops[0]?.locationId ?? ""}:${route.stops[route.stops.length - 1]?.locationId ?? ""}`,
+    )
+    .join("|");
+
+  const activeRouteGeometries = useMemo<ReadonlyMap<string, RouteGeometry>>(() => {
+    const next = new Map<string, RouteGeometry>(routeGeometries);
+    for (const route of snapshotRef.current.routes) {
+      if (route.stops.length < 2) continue;
+      const routeKey = buildRouteKey(route.stops);
+      const geom =
+        routeGeometries.get(routeKey) ??
+        getCachedRouteGeometry(routeKey) ??
+        routeGeometries.get(route.tripId);
+      if (geom) {
+        next.set(route.tripId, geom);
+        next.set(routeKey, geom);
+      }
+    }
+    return next;
+    // activeRoutesSig intentionally keys rebuilds to route direction/membership changes rather than 50ms worker ticks
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [routeGeometries, activeRoutesSig]);
+
   return {
     snapshot,
     dataSourceMode,
@@ -831,7 +942,7 @@ export function useSimulationController(): SimulationControllerResult {
     liveFetchedAtIso,
     allLiveTrips,
     liveTripsByVehicleCode,
-    routeGeometries,
+    routeGeometries: activeRouteGeometries,
     tripAvgSpeedKmhById,
     plannerRoutes,
     thuDucTripIds,

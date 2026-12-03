@@ -44,6 +44,7 @@ import {
 } from "@/lib/embedProtocol";
 import {
   buildFallbackRouteGeometry,
+  buildReversedRouteGeometry,
   getCachedRouteGeometry,
   resolveAlignedStopCoord,
   resolveRouteGeometry,
@@ -219,7 +220,12 @@ function EmbedContent() {
   const allVehicles = useMemo(() => snapshot?.vehicles ?? [], [snapshot]);
   const allRoutes = useMemo(() => {
     const incoming = snapshot?.routes ?? [];
-    const sig = incoming.map((r) => `${r.tripId}:${r.stops.length}`).join("|");
+    const sig = incoming
+      .map(
+        (r) =>
+          `${r.tripId}:${r.routeCode}:${r.stops.length}:${r.stops[0]?.locationId ?? ""}:${r.stops[r.stops.length - 1]?.locationId ?? ""}`,
+      )
+      .join("|");
     if (sig === stableRoutesRef.current.sig) {
       return stableRoutesRef.current.routes;
     }
@@ -277,10 +283,15 @@ function EmbedContent() {
     for (const route of visibleRoutes) {
       if (route.stops.length < 2) continue;
       const routeKey = buildRouteKey(route.stops);
-      const geom =
-        getCachedRouteGeometry(routeKey) ??
-        dynamicGeometries[routeKey] ??
-        buildFallbackRouteGeometry(routeKey, route.stops);
+      const cached = getCachedRouteGeometry(routeKey) ?? dynamicGeometries[routeKey];
+      let geom = cached;
+      if (!geom) {
+        const reverseKey = buildRouteKey([...route.stops].reverse());
+        const oppositeGeom = getCachedRouteGeometry(reverseKey) ?? dynamicGeometries[reverseKey];
+        geom = oppositeGeom
+          ? buildReversedRouteGeometry(oppositeGeom, route.stops)
+          : buildFallbackRouteGeometry(routeKey, route.stops);
+      }
       if (geom.coordinates.length >= 2) {
         map.set(route.tripId, geom);
       }

@@ -7,6 +7,8 @@ import {
 } from "@/data/thuduc-stops";
 import { calculateEtaToStop, calculateSegmentTravelSec } from "@/engine/eta";
 import {
+  buildReturnRouteCode,
+  buildReturnRouteName,
   clampDtRealSec,
   CONGESTED_SPEED_CAP_KMH,
   CONGESTION_FUEL_MULTIPLIER,
@@ -1177,5 +1179,117 @@ describe("physics engine & ETA", () => {
       expect(st.speedKmh).toBeLessThanOrEqual(CONGESTED_SPEED_CAP_KMH);
       expect(st.speedKmh).toBeLessThan(12.0);
     }
+  });
+
+  it("reverses direction for true round-trip Auto-Loop (forward -> return -> forward) and preserves return leg across syncActiveTrips", () => {
+    const td03 = loadMockTripInput(2); // NTTD -> MKCNC -> FPTU
+    const returnKey = "LOC-FPTU>LOC-MKCNC>LOC-NTTD";
+    const returnGeometry = getCachedRouteGeometry(returnKey);
+    expect(returnGeometry).not.toBeNull();
+
+    const engine = new SimulationEngine({
+      initialSimulatedEpochMs: utc7(2026, 12, 3, 10, 0),
+      timeScale: 10,
+      autoLoop: true,
+      enableSpeedVariation: false,
+    });
+    engine.syncActiveTrips([{ ...td03, returnGeometry: returnGeometry! }]);
+    engine.startVehicle(td03.trip.tripId);
+
+    // Step until the bus completes the forward leg and flips to TD-03-OUT
+    let enteredReturnLeg = false;
+    for (let i = 0; i < 600; i += 1) {
+      engine.step(0.25);
+      const st = engine.getVehicleState(td03.trip.tripId)!;
+      if (st.routeCode === "TD-03-OUT") {
+        enteredReturnLeg = true;
+        // Must start return leg at FPTU (not teleported back to NTTD)
+        expect(st.progressKm).toBe(0);
+        expect(st.currentStopOrder).toBe(2);
+        expect(st.nextStopName).toBe(THUDUC_STOPS_BY_ID["LOC-MKCNC"].name);
+        expect(
+          haversineKm(
+            st.lat,
+            st.lng,
+            THUDUC_STOPS_BY_ID["LOC-FPTU"].lat,
+            THUDUC_STOPS_BY_ID["LOC-FPTU"].lng,
+          ),
+        ).toBeLessThan(0.2);
+        break;
+      }
+    }
+    expect(enteredReturnLeg).toBe(true);
+
+    // Advance mid-way along the return leg, then simulate a 60s LIVE syncActiveTrips refresh
+    engine.step(0.25);
+    engine.step(0.25);
+    const midReturnBeforeSync = engine.getVehicleState(td03.trip.tripId)!;
+    expect(midReturnBeforeSync.progressKm).toBeGreaterThan(0);
+    expect(midReturnBeforeSync.routeCode).toBe("TD-03-OUT");
+
+    engine.syncActiveTrips([{ ...td03, returnGeometry: returnGeometry! }]);
+    const midReturnAfterSync = engine.getVehicleState(td03.trip.tripId)!;
+    expect(midReturnAfterSync.routeCode).toBe("TD-03-OUT");
+    expect(midReturnAfterSync.progressKm).toBeCloseTo(midReturnBeforeSync.progressKm, 6);
+    expect(engine.getSnapshot().routes[0]?.stops.map((s) => s.locationId)).toEqual([
+      "LOC-FPTU",
+      "LOC-MKCNC",
+      "LOC-NTTD",
+    ]);
+
+    // Continue stepping until the bus completes the return leg and flips back to forward TD-03
+    let returnedToForwardLeg = false;
+    for (let i = 0; i < 600; i += 1) {
+      engine.step(0.25);
+      const st = engine.getVehicleState(td03.trip.tripId)!;
+      if (st.routeCode === "TD-03") {
+        returnedToForwardLeg = true;
+        expect(st.progressKm).toBe(0);
+        expect(st.currentStopOrder).toBe(2);
+        expect(
+          haversineKm(
+            st.lat,
+            st.lng,
+            THUDUC_STOPS_BY_ID["LOC-NTTD"].lat,
+            THUDUC_STOPS_BY_ID["LOC-NTTD"].lng,
+          ),
+        ).toBeLessThan(0.2);
+        break;
+      }
+    }
+    expect(returnedToForwardLeg).toBe(true);
+
+    // Flip to return leg again, then verify restartVehicle resets back to forward leg
+    for (let i = 0; i < 600; i += 1) {
+      engine.step(0.25);
+      if (engine.getVehicleState(td03.trip.tripId)!.routeCode === "TD-03-OUT") break;
+    }
+    expect(engine.getVehicleState(td03.trip.tripId)!.routeCode).toBe("TD-03-OUT");
+
+    engine.restartVehicle(td03.trip.tripId);
+    const restarted = engine.getVehicleState(td03.trip.tripId)!;
+    expect(restarted.routeCode).toBe("TD-03");
+    expect(restarted.progressKm).toBe(0);
+    expect(restarted.currentStopOrder).toBe(2);
+    expect(engine.getSnapshot().routes[0]?.stops.map((s) => s.locationId)).toEqual([
+      "LOC-NTTD",
+      "LOC-MKCNC",
+      "LOC-FPTU",
+    ]);
+  });
+
+  it("derives clean return routeCode and routeName variants for IN/OUT, TD-*, and LEGACY routes", () => {
+    expect(buildReturnRouteCode("FB-01-IN")).toBe("FB-01-OUT");
+    expect(buildReturnRouteCode("FB-01-OUT")).toBe("FB-01-IN");
+    expect(buildReturnRouteCode("FB-01E-IN")).toBe("FB-01E-OUT");
+    expect(buildReturnRouteCode("TD-02")).toBe("TD-02-OUT");
+    expect(buildReturnRouteCode("LEGACY")).toBe("LEGACY");
+
+    const stops = MOCK_ACTIVE_TRIPS[0].stops;
+    const reversed = [...stops].reverse();
+    expect(buildReturnRouteName("Vinhomes Grand Park – Suối Tiên – FPTU", reversed)).toBe(
+      "FPTU – Suối Tiên – Vinhomes Grand Park",
+    );
+    expect(buildReturnRouteName("KTX Khu B → FPTU", reversed)).toBe("FPTU → KTX Khu B");
   });
 });

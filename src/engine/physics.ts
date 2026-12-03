@@ -77,8 +77,21 @@ interface ProjectedTrafficLight {
   distanceKm: number;
 }
 
+interface VehicleRouteLeg {
+  routeCode: string;
+  routeName: string;
+  stops: TripStop[];
+  indexed: IndexedPolyline;
+  routeTrafficLights: ProjectedTrafficLight[];
+}
+
 interface InternalVehicleRecord {
   trip: ActiveTrip;
+  forwardLeg: VehicleRouteLeg;
+  returnLeg: VehicleRouteLeg;
+  isReturning: boolean;
+  routeCode: string;
+  routeName: string;
   stops: TripStop[];
   indexed: IndexedPolyline;
   routeTrafficLights: ProjectedTrafficLight[];
@@ -195,12 +208,12 @@ function hashStringToPhase(value: string): number {
 }
 
 // ponytail: align stops locally without importing osrm.ts so sim.worker avoids bundling 45KB OSRM cache JSON
-function normalizeStops(
-  trip: ActiveTrip,
+function normalizeStopsWithGeometry(
+  rawStops: readonly TripStop[],
   geometry: WorkerTripInput["geometry"],
   indexed: IndexedPolyline,
 ): TripStop[] {
-  const sorted = [...trip.stops].sort((a, b) => a.stopOrder - b.stopOrder);
+  const sorted = [...rawStops].sort((a, b) => a.stopOrder - b.stopOrder);
   if (sorted.length === 0) return [];
 
   const totalKm = indexed.totalDistanceKm;
@@ -222,6 +235,58 @@ function normalizeStops(
     prevKm = clamped;
     return {
       ...stop,
+      distanceFromStartKm: clamped,
+    };
+  });
+}
+
+export function buildReturnRouteCode(routeCode: string): string {
+  const trimmed = routeCode.trim();
+  if (/-IN$/i.test(trimmed)) {
+    return trimmed.replace(/-IN$/i, "-OUT");
+  }
+  if (/-OUT$/i.test(trimmed)) {
+    return trimmed.replace(/-OUT$/i, "-IN");
+  }
+  if (/^TD-/i.test(trimmed)) {
+    return `${trimmed}-OUT`;
+  }
+  return trimmed;
+}
+
+export function buildReturnRouteName(
+  routeName: string,
+  reversedStops: readonly TripStop[],
+): string {
+  for (const sep of [" – ", " → ", " - "] as const) {
+    if (routeName.includes(sep)) {
+      const parts = routeName
+        .split(sep)
+        .map((part) => part.trim())
+        .filter((part) => part.length > 0);
+      if (parts.length >= 2) {
+        return parts.reverse().join(sep);
+      }
+    }
+  }
+  if (reversedStops.length >= 2) {
+    return `${reversedStops[0].name} – ${reversedStops[reversedStops.length - 1].name}`;
+  }
+  return routeName;
+}
+
+function buildReversedStopsFromForward(
+  forwardStops: readonly TripStop[],
+  totalDistanceKm: number,
+): TripStop[] {
+  let prevKm = 0;
+  return [...forwardStops].reverse().map((stop, idx) => {
+    const mirrored = Math.max(0, totalDistanceKm - stop.distanceFromStartKm);
+    const clamped = Math.max(prevKm, Math.min(totalDistanceKm, mirrored));
+    prevKm = clamped;
+    return {
+      ...stop,
+      stopOrder: idx + 1,
       distanceFromStartKm: clamped,
     };
   });
@@ -334,6 +399,72 @@ export class SimulationEngine {
     return this.simulatedEpochMs;
   }
 
+  private buildVehicleLegs(item: WorkerTripInput): {
+    forwardLeg: VehicleRouteLeg;
+    returnLeg: VehicleRouteLeg;
+  } {
+    const { trip, geometry, returnGeometry } = item;
+    const forwardIndexed = indexPolyline(geometry.coordinates);
+    const forwardStops = normalizeStopsWithGeometry(trip.stops, geometry, forwardIndexed);
+    const forwardTrafficLights = this.enableTrafficLights
+      ? projectTrafficLightsOnPolyline(forwardIndexed, this.trafficLights)
+      : [];
+
+    const forwardLeg: VehicleRouteLeg = {
+      routeCode: trip.routeCode,
+      routeName: trip.routeName,
+      stops: forwardStops,
+      indexed: forwardIndexed,
+      routeTrafficLights: forwardTrafficLights,
+    };
+
+    const renumberedReversedStops: TripStop[] = [...forwardStops]
+      .reverse()
+      .map((stop, idx) => ({
+        ...stop,
+        stopOrder: idx + 1,
+      }));
+
+    let returnIndexed: IndexedPolyline;
+    let returnStops: TripStop[];
+
+    if (returnGeometry && returnGeometry.coordinates.length >= 2) {
+      returnIndexed = indexPolyline(returnGeometry.coordinates);
+      returnStops = normalizeStopsWithGeometry(
+        renumberedReversedStops,
+        returnGeometry,
+        returnIndexed,
+      );
+    } else {
+      const reversedCoords = [...geometry.coordinates].reverse();
+      returnIndexed = indexPolyline(reversedCoords);
+      returnStops = buildReversedStopsFromForward(forwardStops, returnIndexed.totalDistanceKm);
+    }
+
+    const returnTrafficLights = this.enableTrafficLights
+      ? projectTrafficLightsOnPolyline(returnIndexed, this.trafficLights)
+      : [];
+
+    const returnLeg: VehicleRouteLeg = {
+      routeCode: buildReturnRouteCode(trip.routeCode),
+      routeName: buildReturnRouteName(trip.routeName, returnStops),
+      stops: returnStops,
+      indexed: returnIndexed,
+      routeTrafficLights: returnTrafficLights,
+    };
+
+    return { forwardLeg, returnLeg };
+  }
+
+  private applyActiveLeg(rec: InternalVehicleRecord): void {
+    const leg = rec.isReturning ? rec.returnLeg : rec.forwardLeg;
+    rec.routeCode = leg.routeCode;
+    rec.routeName = leg.routeName;
+    rec.stops = leg.stops;
+    rec.indexed = leg.indexed;
+    rec.routeTrafficLights = leg.routeTrafficLights;
+  }
+
   public syncActiveTrips(
     incoming: readonly WorkerTripInput[],
     options: { dataSourceMode?: DataSourceMode; nowMs?: number } = {},
@@ -350,26 +481,22 @@ export class SimulationEngine {
       if (geometry.coordinates.length === 0) continue;
 
       nextIds.add(trip.tripId);
-      const indexed = indexPolyline(geometry.coordinates);
-      const stops = normalizeStops(trip, geometry, indexed);
-      const routeTrafficLights = this.enableTrafficLights
-        ? projectTrafficLightsOnPolyline(indexed, this.trafficLights)
-        : [];
+      const { forwardLeg, returnLeg } = this.buildVehicleLegs(item);
       const existing = this.vehicles.get(trip.tripId);
 
       if (existing) {
-        // Preserve ALL dynamic fields for running/existing trips across 30s live refreshes
+        // Preserve ALL dynamic fields (including round-trip leg direction) across 30s/60s live refreshes
         existing.trip = trip;
-        existing.stops = stops;
-        existing.indexed = indexed;
-        existing.routeTrafficLights = routeTrafficLights;
+        existing.forwardLeg = forwardLeg;
+        existing.returnLeg = returnLeg;
+        this.applyActiveLeg(existing);
         existing.initialFuelLevelPct = clampFuel(trip.fuelLevelPct);
         existing.progressKm = Math.max(
           0,
-          Math.min(indexed.totalDistanceKm, existing.progressKm),
+          Math.min(existing.indexed.totalDistanceKm, existing.progressKm),
         );
-        if (stops.length > 0) {
-          const matchingTarget = stops.find(
+        if (existing.stops.length > 0) {
+          const matchingTarget = existing.stops.find(
             (s) => s.stopOrder === existing.currentStopOrder,
           );
           const isAdvancingStatus =
@@ -382,24 +509,29 @@ export class SimulationEngine {
             matchingTarget.distanceFromStartKm < existing.progressKm;
 
           if (!matchingTarget || targetShiftedBehind) {
-            const nextAhead = stops.find(
+            const nextAhead = existing.stops.find(
               (s) => s.distanceFromStartKm > existing.progressKm,
             );
             existing.currentStopOrder = (
-              nextAhead ?? stops[stops.length - 1]
+              nextAhead ?? existing.stops[existing.stops.length - 1]
             ).stopOrder;
           }
         }
         this.refreshVehicleOutput(existing, nowMs);
       } else {
-        const firstStopOrder = stops[0]?.stopOrder ?? 1;
+        const firstStopOrder = forwardLeg.stops[0]?.stopOrder ?? 1;
         const initialFuel = clampFuel(trip.fuelLevelPct);
         const sample: PolylineSample = { lat: 0, lng: 0, headingDeg: 0, clampedKm: 0 };
         const record: InternalVehicleRecord = {
           trip,
-          stops,
-          indexed,
-          routeTrafficLights,
+          forwardLeg,
+          returnLeg,
+          isReturning: false,
+          routeCode: forwardLeg.routeCode,
+          routeName: forwardLeg.routeName,
+          stops: forwardLeg.stops,
+          indexed: forwardLeg.indexed,
+          routeTrafficLights: forwardLeg.routeTrafficLights,
           phaseOffsetRad: hashStringToPhase(trip.tripId),
           initialFuelLevelPct: initialFuel,
           internalFuelLevelPct: initialFuel,
@@ -414,19 +546,19 @@ export class SimulationEngine {
           output: {
             tripId: trip.tripId,
             vehicleCode: trip.vehicleCode,
-            routeCode: trip.routeCode,
-            routeName: trip.routeName,
-            lat: stops[0]?.lat ?? 0,
-            lng: stops[0]?.lng ?? 0,
+            routeCode: forwardLeg.routeCode,
+            routeName: forwardLeg.routeName,
+            lat: forwardLeg.stops[0]?.lat ?? 0,
+            lng: forwardLeg.stops[0]?.lng ?? 0,
             speedKmh: 0,
             fuelLevelPct: formatFuelPct(initialFuel),
             currentStopOrder: firstStopOrder,
             headingDeg: 0,
-            nextStopName: stops[1]?.name ?? null,
+            nextStopName: forwardLeg.stops[1]?.name ?? null,
             status: "IDLE",
             remainingDwellSec: 0,
             progressKm: 0,
-            totalDistanceKm: indexed.totalDistanceKm,
+            totalDistanceKm: forwardLeg.indexed.totalDistanceKm,
             manualTrafficJam: false,
             inRushHourHotspotId: null,
             lowFuelWarning: formatFuelPct(initialFuel) < LOW_FUEL_WARNING_THRESHOLD_PCT,
@@ -543,6 +675,8 @@ export class SimulationEngine {
     const nowMs = options.nowMs ?? Date.now();
     const autoStart = options.autoStart ?? true;
 
+    rec.isReturning = false;
+    this.applyActiveLeg(rec);
     rec.progressKm = 0;
     rec.remainingDwellSec = 0;
     rec.manualTrafficJam = false;
@@ -591,8 +725,8 @@ export class SimulationEngine {
     for (const rec of this.vehicles.values()) {
       routes.push({
         tripId: rec.trip.tripId,
-        routeCode: rec.trip.routeCode,
-        routeName: rec.trip.routeName,
+        routeCode: rec.routeCode,
+        routeName: rec.routeName,
         stops: rec.stops,
       });
       vehicles.push({ ...rec.output });
@@ -619,6 +753,16 @@ export class SimulationEngine {
     return pings;
   }
 
+  private reverseDirectionForRoundTrip(rec: InternalVehicleRecord): void {
+    rec.isReturning = !rec.isReturning;
+    this.applyActiveLeg(rec);
+    rec.progressKm = 0;
+    rec.currentStopOrder = rec.stops[1]?.stopOrder ?? rec.stops[0]?.stopOrder ?? 1;
+    rec.remainingDwellSec = 0;
+    rec.status = "RUNNING";
+    rec.haltedAtTerminalAfterDwell = false;
+  }
+
   private maybeUnblockTerminalAfterRefuel(rec: InternalVehicleRecord): void {
     if (
       !rec.haltedAtTerminalAfterDwell ||
@@ -630,9 +774,7 @@ export class SimulationEngine {
 
     rec.haltedAtTerminalAfterDwell = false;
     if (this.autoLoop) {
-      rec.progressKm = 0;
-      rec.currentStopOrder = rec.stops[1]?.stopOrder ?? rec.stops[0]?.stopOrder ?? 1;
-      rec.remainingDwellSec = 0;
+      this.reverseDirectionForRoundTrip(rec);
     } else {
       rec.status = "COMPLETED";
     }
@@ -657,10 +799,7 @@ export class SimulationEngine {
             rec.status = "COMPLETED";
             rec.haltedAtTerminalAfterDwell = false;
           } else if (rec.internalFuelLevelPct > 0) {
-            rec.progressKm = 0;
-            rec.currentStopOrder = rec.stops[1]?.stopOrder ?? rec.stops[0]?.stopOrder ?? 1;
-            rec.status = "RUNNING";
-            rec.haltedAtTerminalAfterDwell = false;
+            this.reverseDirectionForRoundTrip(rec);
           } else {
             // Auto-Loop ON but fuel hit 0% at terminal: exit DWELLING halted until refueled/restarted
             rec.status = "RUNNING";
@@ -907,8 +1046,8 @@ export class SimulationEngine {
     rec.output = {
       tripId: rec.trip.tripId,
       vehicleCode: rec.trip.vehicleCode,
-      routeCode: rec.trip.routeCode,
-      routeName: rec.trip.routeName,
+      routeCode: rec.routeCode,
+      routeName: rec.routeName,
       lat: rec.sample.lat,
       lng: rec.sample.lng,
       speedKmh,
