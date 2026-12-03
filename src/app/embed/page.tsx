@@ -9,7 +9,6 @@ import {
 } from "@/components/embed/EmbedHudCard";
 import { PostMessageBridge } from "@/components/embed/PostMessageBridge";
 import { BusMarkerLayer } from "@/components/map/BusMarkerLayer";
-import { HotspotLayer } from "@/components/map/HotspotLayer";
 import {
   MapCanvas,
   type MapPaddingLayout,
@@ -326,8 +325,6 @@ function EmbedContent() {
   return (
     <main className="relative h-[100dvh] w-full overflow-hidden">
       <MapCanvas theme={theme} showNavigationControl={false}>
-        <HotspotLayer isRushHour={snapshot?.isRushHour ?? false} />
-
         <RoutePolylineLayer
           routes={mapRoutes}
           selectedTripId={primaryTripId}
