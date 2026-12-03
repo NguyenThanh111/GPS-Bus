@@ -1,0 +1,497 @@
+"use client";
+
+import { Box, Layers, LocateFixed, Navigation } from "lucide-react";
+import type * as maplibregl from "maplibre-gl";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useSearchParams } from "next/navigation";
+import {
+  EmbedHudCard,
+  filterEmbedVehicles,
+} from "@/components/embed/EmbedHudCard";
+import { PostMessageBridge } from "@/components/embed/PostMessageBridge";
+import { Buildings3DLayer } from "@/components/map/Buildings3DLayer";
+import { Bus3DLayer } from "@/components/map/Bus3DLayer";
+import { BusMarkerLayer } from "@/components/map/BusMarkerLayer";
+import {
+  MapCanvas,
+  type MapPaddingLayout,
+  type MapTheme,
+  type MapViewMode,
+} from "@/components/map/MapCanvas";
+import {
+  RoutePolylineLayer,
+  type MapRouteRenderItem,
+} from "@/components/map/RoutePolylineLayer";
+import { StopLayer, type MapStopRenderItem } from "@/components/map/StopLayer";
+import { TrafficLightLayer } from "@/components/map/TrafficLightLayer";
+import { Button } from "@/components/ui/Button";
+import { GlassPanel } from "@/components/ui/GlassPanel";
+import { Skeleton } from "@/components/ui/Skeleton";
+import { buildRouteKey } from "@/data/thuduc-stops";
+import { useFleetEmbedSync } from "@/hooks/useFleetEmbedSync";
+import {
+  buildFallbackRouteGeometry,
+  getCachedRouteGeometry,
+  resolveAlignedStopCoord,
+  resolveRouteGeometry,
+} from "@/lib/osrm";
+import { normalizePlannerStopId } from "@/lib/routePlanner";
+import type { RouteGeometry } from "@/types/transit";
+
+const EMBED_FIT_PADDING: MapPaddingLayout = {
+  sidebarOpen: false,
+  dockExpanded: false,
+  isMobile: true,
+};
+
+function parseThemeParam(raw: string | null): MapTheme {
+  return raw?.trim().toLowerCase() === "dark" ? "dark" : "light";
+}
+
+function parseViewModeParam(raw: string | null): MapViewMode {
+  return raw?.trim().toLowerCase() === "2d" ? "2d" : "3d";
+}
+
+function parseFollowParam(raw: string | null, hasFilter: boolean): boolean {
+  const normalized = raw?.trim().toLowerCase();
+  if (normalized === "true" || normalized === "1") return true;
+  if (normalized === "false" || normalized === "0") return false;
+  return hasFilter;
+}
+
+function EmbedLoadingSkeleton() {
+  return (
+    <main className="relative h-[100dvh] w-full overflow-hidden bg-canvas">
+      <div className="fixed left-3 top-3 z-20 w-[280px] max-w-[calc(100vw-24px)]">
+        <GlassPanel className="space-y-2.5 p-3.5">
+          <div className="flex items-center justify-between gap-2">
+            <Skeleton className="h-5 w-16 rounded-full" />
+            <Skeleton className="h-4 w-12 rounded-full" />
+          </div>
+          <Skeleton className="h-4 w-4/5" />
+          <div className="grid grid-cols-2 gap-2 pt-1">
+            <Skeleton className="h-10 w-full" />
+            <Skeleton className="h-10 w-full" />
+          </div>
+          <Skeleton className="h-4 w-3/4" />
+        </GlassPanel>
+      </div>
+
+      <div className="fixed bottom-4 right-4 z-20">
+        <GlassPanel className="p-1.5">
+          <Skeleton className="h-11 w-32 rounded-xl" />
+        </GlassPanel>
+      </div>
+    </main>
+  );
+}
+
+function EmbedContent() {
+  const searchParams = useSearchParams();
+
+  const tripIdParam = searchParams.get("tripId")?.trim() || null;
+  const vehicleCodeParam = searchParams.get("vehicleCode")?.trim() || null;
+  const theme = parseThemeParam(searchParams.get("theme"));
+  const initialViewMode = parseViewModeParam(searchParams.get("view"));
+  const dark = theme === "dark";
+  const hasUrlFilter = Boolean(tripIdParam || vehicleCodeParam);
+  const initialFollow = parseFollowParam(searchParams.get("follow"), hasUrlFilter);
+
+  const [viewMode, setViewMode] = useState<MapViewMode>(initialViewMode);
+  const [ignoreFilter, setIgnoreFilter] = useState(false);
+  const [followEnabled, setFollowEnabled] = useState(initialFollow);
+  const [activeIndex, setActiveIndex] = useState(0);
+  const [dynamicGeometries, setDynamicGeometries] = useState<
+    Readonly<Record<string, RouteGeometry>>
+  >({});
+
+  const mapRef = useRef<maplibregl.Map | null>(null);
+  const is3D = viewMode === "3d";
+
+  const resolvingKeysRef = useRef<Set<string>>(new Set());
+  const dynamicGeometriesRef = useRef<Readonly<Record<string, RouteGeometry>>>(dynamicGeometries);
+  dynamicGeometriesRef.current = dynamicGeometries;
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  // Reset local filter override / follow when query params change
+  useEffect(() => {
+    setIgnoreFilter(false);
+    setFollowEnabled(initialFollow);
+    setViewMode(initialViewMode);
+    setActiveIndex(0);
+  }, [tripIdParam, vehicleCodeParam, initialFollow, initialViewMode]);
+
+  const { snapshot, pollNow } = useFleetEmbedSync({
+    role: "reader",
+    pollIntervalMs: 2000,
+  });
+
+  // Resolve unseen route geometries asynchronously without cancelling in-flight fetches on every 400ms/2s snapshot tick
+  useEffect(() => {
+    const routes = snapshot?.routes;
+    if (!routes || routes.length === 0) return;
+
+    for (const route of routes) {
+      if (route.stops.length < 2) continue;
+      const routeKey = buildRouteKey(route.stops);
+      if (getCachedRouteGeometry(routeKey)) continue;
+      if (dynamicGeometriesRef.current[routeKey] || resolvingKeysRef.current.has(routeKey)) {
+        continue;
+      }
+
+      resolvingKeysRef.current.add(routeKey);
+      void resolveRouteGeometry(route.stops)
+        .then((resolved) => {
+          if (!isMountedRef.current || resolved.source === "fallback") return;
+          setDynamicGeometries((prev) =>
+            prev[routeKey] === resolved
+              ? prev
+              : {
+                  ...prev,
+                  [routeKey]: resolved,
+                },
+          );
+        })
+        .finally(() => {
+          resolvingKeysRef.current.delete(routeKey);
+        });
+    }
+  }, [snapshot?.routes]);
+
+  const allVehicles = useMemo(() => snapshot?.vehicles ?? [], [snapshot]);
+  const allRoutes = useMemo(() => snapshot?.routes ?? [], [snapshot]);
+
+  const filteredVehicles = useMemo(() => {
+    if (!hasUrlFilter || ignoreFilter) {
+      return allVehicles;
+    }
+    return filterEmbedVehicles(allVehicles, {
+      tripId: tripIdParam,
+      vehicleCode: vehicleCodeParam,
+    });
+  }, [allVehicles, hasUrlFilter, ignoreFilter, tripIdParam, vehicleCodeParam]);
+
+  const filterMismatch = useMemo(() => {
+    if (!snapshot || !hasUrlFilter || ignoreFilter || filteredVehicles.length > 0) {
+      return null;
+    }
+    return {
+      tripId: tripIdParam,
+      vehicleCode: vehicleCodeParam,
+      availableCount: allVehicles.length,
+    };
+  }, [
+    snapshot,
+    hasUrlFilter,
+    ignoreFilter,
+    filteredVehicles.length,
+    tripIdParam,
+    vehicleCodeParam,
+    allVehicles.length,
+  ]);
+
+  const safeIndex =
+    filteredVehicles.length > 0
+      ? ((activeIndex % filteredVehicles.length) + filteredVehicles.length) %
+        filteredVehicles.length
+      : 0;
+  const primaryVehicle = filteredVehicles[safeIndex] ?? null;
+  const primaryTripId = primaryVehicle?.tripId ?? null;
+
+  const visibleRoutes = useMemo(() => {
+    if (!hasUrlFilter || ignoreFilter) {
+      return allRoutes;
+    }
+    const visibleTripIds = new Set(filteredVehicles.map((v) => v.tripId));
+    return allRoutes.filter((route) => visibleTripIds.has(route.tripId));
+  }, [allRoutes, filteredVehicles, hasUrlFilter, ignoreFilter]);
+
+  const routeGeometriesByTripId = useMemo<ReadonlyMap<string, RouteGeometry>>(() => {
+    const map = new Map<string, RouteGeometry>();
+    for (const route of visibleRoutes) {
+      if (route.stops.length < 2) continue;
+      const routeKey = buildRouteKey(route.stops);
+      const geom =
+        getCachedRouteGeometry(routeKey) ??
+        dynamicGeometries[routeKey] ??
+        buildFallbackRouteGeometry(routeKey, route.stops);
+      if (geom.coordinates.length >= 2) {
+        map.set(route.tripId, geom);
+      }
+    }
+    return map;
+  }, [visibleRoutes, dynamicGeometries]);
+
+  const mapRoutes = useMemo<MapRouteRenderItem[]>(() => {
+    const items: MapRouteRenderItem[] = [];
+    for (const route of visibleRoutes) {
+      const geom = routeGeometriesByTripId.get(route.tripId);
+      if (geom && geom.coordinates.length >= 2) {
+        items.push({
+          tripId: route.tripId,
+          routeCode: route.routeCode,
+          routeName: route.routeName,
+          coordinates: geom.coordinates,
+        });
+      }
+    }
+    return items;
+  }, [visibleRoutes, routeGeometriesByTripId]);
+
+  const mapStops = useMemo<MapStopRenderItem[]>(() => {
+    const byKey = new Map<string, MapStopRenderItem>();
+    const alignedKeys = new Set<string>();
+
+    for (const route of visibleRoutes) {
+      const geom = routeGeometriesByTripId.get(route.tripId);
+      const isAligned = Boolean(geom && geom.source !== "fallback" && geom.coordinates.length >= 2);
+      for (let i = 0; i < route.stops.length; i += 1) {
+        const stop = route.stops[i];
+        const key = normalizePlannerStopId(stop.locationId, stop.name);
+        if (!key) continue;
+        if (byKey.has(key) && (!isAligned || alignedKeys.has(key))) continue;
+        if (isAligned) {
+          alignedKeys.add(key);
+        }
+        const coord = isAligned
+          ? resolveAlignedStopCoord(stop, i, geom)
+          : { lat: stop.lat, lng: stop.lng };
+        byKey.set(key, {
+          locationId: key,
+          name: stop.name,
+          kind: stop.kind,
+          lat: coord.lat,
+          lng: coord.lng,
+          stopOrder: null,
+          isSelected: false,
+          isOnSelectedRoute: false,
+        });
+      }
+    }
+
+    const primaryRoute = primaryTripId
+      ? visibleRoutes.find((r) => r.tripId === primaryTripId) ?? null
+      : null;
+
+    if (primaryRoute) {
+      const primaryGeom = routeGeometriesByTripId.get(primaryRoute.tripId);
+      const hasPrimaryAlignedGeom = Boolean(
+        primaryGeom && primaryGeom.source !== "fallback" && primaryGeom.coordinates.length >= 2,
+      );
+      for (let i = 0; i < primaryRoute.stops.length; i += 1) {
+        const stop = primaryRoute.stops[i];
+        const key = normalizePlannerStopId(stop.locationId, stop.name);
+        if (!key) continue;
+        const existing = byKey.get(key);
+        const coord = hasPrimaryAlignedGeom
+          ? resolveAlignedStopCoord(stop, i, primaryGeom)
+          : existing
+            ? { lat: existing.lat, lng: existing.lng }
+            : { lat: stop.lat, lng: stop.lng };
+        byKey.set(key, {
+          locationId: key,
+          name: stop.name,
+          kind: stop.kind,
+          lat: coord.lat,
+          lng: coord.lng,
+          stopOrder: stop.stopOrder,
+          isSelected: false,
+          isOnSelectedRoute: true,
+        });
+      }
+    }
+
+    return Array.from(byKey.values());
+  }, [visibleRoutes, primaryTripId, routeGeometriesByTripId]);
+
+  const handleSelectVehicleOnMap = useCallback(
+    (tripId: string | null) => {
+      if (!tripId) return;
+      const idx = filteredVehicles.findIndex((v) => v.tripId === tripId);
+      if (idx >= 0) {
+        setActiveIndex(idx);
+      }
+    },
+    [filteredVehicles],
+  );
+
+  const handleShowAllFleet = useCallback(() => {
+    setIgnoreFilter(true);
+    setActiveIndex(0);
+  }, []);
+
+  const handlePrevVehicle = useCallback(() => {
+    if (filteredVehicles.length <= 1) return;
+    setActiveIndex((prev) => (prev - 1 + filteredVehicles.length) % filteredVehicles.length);
+  }, [filteredVehicles.length]);
+
+  const handleNextVehicle = useCallback(() => {
+    if (filteredVehicles.length <= 1) return;
+    setActiveIndex((prev) => (prev + 1) % filteredVehicles.length);
+  }, [filteredVehicles.length]);
+
+  const simulatedEpochMs = useMemo(() => {
+    const parsed = snapshot ? Date.parse(snapshot.simulatedTimeIso) : NaN;
+    return Number.isFinite(parsed) ? parsed : 0;
+  }, [snapshot]);
+
+  const handleMapReady = useCallback((map: maplibregl.Map) => {
+    mapRef.current = map;
+  }, []);
+
+  const handleToggleViewMode = useCallback(() => {
+    setViewMode((prev) => {
+      const next: MapViewMode = prev === "3d" ? "2d" : "3d";
+      const map = mapRef.current;
+      if (map) {
+        const reducedMotion =
+          typeof window !== "undefined" &&
+          typeof window.matchMedia === "function" &&
+          window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+        if (next === "3d") {
+          if (!followEnabled || !primaryVehicle) {
+            map.easeTo({
+              pitch: 54,
+              zoom: Math.max(map.getZoom(), 15.2),
+              duration: reducedMotion ? 0 : 650,
+            });
+          }
+        } else {
+          map.easeTo({
+            pitch: 0,
+            bearing: 0,
+            duration: reducedMotion ? 0 : 500,
+          });
+        }
+      }
+      return next;
+    });
+  }, [followEnabled, primaryVehicle]);
+
+  return (
+    <main className="relative h-[100dvh] w-full overflow-hidden">
+      <MapCanvas
+        theme={theme}
+        initialCenter={[106.7985, 10.8515]}
+        initialZoom={14.2}
+        initialPitch={initialViewMode === "3d" ? 48 : 0}
+        showNavigationControl={false}
+        onMapReady={handleMapReady}
+      >
+        <Buildings3DLayer enabled={is3D} />
+
+        <RoutePolylineLayer
+          routes={mapRoutes}
+          selectedTripId={primaryTripId}
+          vehicles={filteredVehicles}
+          isRushHour={snapshot?.isRushHour ?? false}
+          paddingLayout={EMBED_FIT_PADDING}
+          disableAutoFit={followEnabled}
+        />
+
+        <StopLayer stops={mapStops} />
+
+        <Bus3DLayer
+          enabled={is3D}
+          vehicles={filteredVehicles}
+          routeGeometries={routeGeometriesByTripId}
+          selectedTripId={primaryTripId}
+          followedTripId={followEnabled ? primaryTripId : null}
+        />
+
+        <TrafficLightLayer simulatedEpochMs={simulatedEpochMs} />
+
+        <BusMarkerLayer
+          vehicles={filteredVehicles}
+          routeGeometries={routeGeometriesByTripId}
+          selectedTripId={primaryTripId}
+          followedTripId={followEnabled ? primaryTripId : null}
+          onSelectVehicle={handleSelectVehicleOnMap}
+          onCancelFollow={() => setFollowEnabled(false)}
+          showPopupOnClick={false}
+          hide2DBusBody={is3D}
+          chaseCamera3D={is3D}
+        />
+      </MapCanvas>
+
+      <EmbedHudCard
+        vehicle={primaryVehicle}
+        totalVisibleVehicles={filteredVehicles.length}
+        activeVehicleIndex={safeIndex}
+        dataSourceMode={snapshot?.dataSourceMode ?? "MOCK"}
+        isRushHour={snapshot?.isRushHour ?? false}
+        theme={theme}
+        isWaiting={snapshot === null}
+        filterMismatch={filterMismatch}
+        onShowAllFleet={handleShowAllFleet}
+        onRefresh={() => void pollNow()}
+        onPrevVehicle={handlePrevVehicle}
+        onNextVehicle={handleNextVehicle}
+      />
+
+      <div className="pointer-events-auto fixed bottom-4 right-4 z-20 flex items-center gap-2">
+        <GlassPanel dark={dark} className="p-1">
+          <Button
+            variant={is3D ? "primary" : "ghost"}
+            size="md"
+            dark={dark}
+            aria-pressed={is3D}
+            aria-label={is3D ? "Chuyển bản đồ sang 2D" : "Chuyển bản đồ sang 3D"}
+            onClick={handleToggleViewMode}
+            className="font-mono tabular-nums"
+          >
+            {is3D ? (
+              <Box className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
+            ) : (
+              <Layers className="h-4 w-4 text-fpt-orange" strokeWidth={1.75} aria-hidden="true" />
+            )}
+            <span>{is3D ? "3D" : "2D"}</span>
+          </Button>
+        </GlassPanel>
+
+        <GlassPanel dark={dark} className="p-1">
+          <Button
+            variant={followEnabled && primaryVehicle ? "primary" : "ghost"}
+            size="md"
+            dark={dark}
+            disabled={!primaryVehicle}
+            aria-pressed={followEnabled && Boolean(primaryVehicle)}
+            onClick={() => setFollowEnabled((prev) => !prev)}
+          >
+            {followEnabled && primaryVehicle ? (
+              <LocateFixed className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
+            ) : (
+              <Navigation className="h-4 w-4 text-fpt-orange" strokeWidth={1.75} aria-hidden="true" />
+            )}
+            <span>
+              {followEnabled && primaryVehicle
+                ? is3D
+                  ? "Đang theo xe 3D"
+                  : "Đang theo dõi xe"
+                : is3D
+                  ? "Góc nhìn theo xe"
+                  : "Theo dõi xe"}
+            </span>
+          </Button>
+        </GlassPanel>
+      </div>
+
+      <PostMessageBridge vehicles={filteredVehicles} />
+    </main>
+  );
+}
+
+export default function EmbedPage() {
+  return (
+    <Suspense fallback={<EmbedLoadingSkeleton />}>
+      <EmbedContent />
+    </Suspense>
+  );
+}
