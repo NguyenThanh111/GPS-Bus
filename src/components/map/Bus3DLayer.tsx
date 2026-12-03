@@ -7,6 +7,7 @@ import { THUDUC_MAP_CENTER, useMapContext, type MapTheme } from "@/components/ma
 import {
   useInterpolatedVehicles,
   type InterpolatedVehicle,
+  type VehicleMotionChannel,
 } from "@/hooks/useInterpolatedVehicles";
 import { isVehicleOutOfFuel } from "@/lib/routePlanner";
 import type { VehicleSimState } from "@/types/telemetry";
@@ -28,6 +29,7 @@ export interface Bus3DLayerProps {
   routeGeometries?: ReadonlyMap<string, RouteGeometry>;
   selectedTripId?: string | null;
   followedTripId?: string | null;
+  motionChannel?: VehicleMotionChannel;
 }
 
 interface BusPoseSnapshot {
@@ -66,24 +68,24 @@ interface SharedBusResources {
   brakeBarGeo: THREE.BoxGeometry;
   shadowGeo: THREE.PlaneGeometry;
   statusRingGeo: THREE.RingGeometry;
-  whiteBodyMat: THREE.MeshStandardMaterial;
-  orangeTrimMat: THREE.MeshStandardMaterial;
-  glassMat: THREE.MeshStandardMaterial;
-  darkAccentMat: THREE.MeshStandardMaterial;
-  acPodMat: THREE.MeshStandardMaterial;
-  tireMat: THREE.MeshStandardMaterial;
-  rimMat: THREE.MeshStandardMaterial;
-  sideBrandingLeftMat: THREE.MeshStandardMaterial;
-  sideBrandingRightMat: THREE.MeshStandardMaterial;
-  frontBrandingMat: THREE.MeshStandardMaterial;
-  rearBrandingMat: THREE.MeshStandardMaterial;
-  headlightMat: THREE.MeshStandardMaterial;
-  taillightRunningMat: THREE.MeshStandardMaterial;
-  taillightBrakingMat: THREE.MeshStandardMaterial;
+  whiteBodyMat: THREE.MeshLambertMaterial;
+  orangeTrimMat: THREE.MeshLambertMaterial;
+  glassMat: THREE.MeshLambertMaterial;
+  darkAccentMat: THREE.MeshLambertMaterial;
+  acPodMat: THREE.MeshLambertMaterial;
+  tireMat: THREE.MeshLambertMaterial;
+  rimMat: THREE.MeshLambertMaterial;
+  sideBrandingLeftMat: THREE.MeshLambertMaterial;
+  sideBrandingRightMat: THREE.MeshLambertMaterial;
+  frontBrandingMat: THREE.MeshLambertMaterial;
+  rearBrandingMat: THREE.MeshLambertMaterial;
+  headlightMat: THREE.MeshLambertMaterial;
+  taillightRunningMat: THREE.MeshLambertMaterial;
+  taillightBrakingMat: THREE.MeshLambertMaterial;
   shadowMat: THREE.MeshBasicMaterial;
   selectedRingMat: THREE.MeshBasicMaterial;
   outOfFuelRingMat: THREE.MeshBasicMaterial;
-  roofBadgeMatByCode: Map<string, THREE.MeshStandardMaterial>;
+  roofBadgeMatByCode: Map<string, THREE.MeshLambertMaterial>;
 }
 
 interface BusMeshInstance {
@@ -94,6 +96,8 @@ interface BusMeshInstance {
   rightTailMesh: THREE.Mesh;
   brakeBarMesh: THREE.Mesh;
   statusRingMesh: THREE.Mesh;
+  lastBraking: boolean | null;
+  lastRingMode: "none" | "selected" | "outOfFuel";
 }
 
 function drawFptTriColorLogo(
@@ -283,7 +287,7 @@ function createSideBrandingTexture(frontOnRight: boolean): THREE.CanvasTexture {
 
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
-  texture.anisotropy = 4;
+  texture.anisotropy = 1;
   texture.needsUpdate = true;
   return texture;
 }
@@ -325,7 +329,7 @@ function createFrontBrandingTexture(): THREE.CanvasTexture {
 
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
-  texture.anisotropy = 4;
+  texture.anisotropy = 1;
   texture.needsUpdate = true;
   return texture;
 }
@@ -395,7 +399,7 @@ function createRearBrandingTexture(): THREE.CanvasTexture {
 
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
-  texture.anisotropy = 4;
+  texture.anisotropy = 1;
   texture.needsUpdate = true;
   return texture;
 }
@@ -433,7 +437,7 @@ function createContactShadowTexture(): THREE.CanvasTexture {
 function createRoofBadgeMaterial(
   vehicleCode: string,
   resources: SharedBusResources,
-): THREE.MeshStandardMaterial {
+): THREE.MeshLambertMaterial {
   const cached = resources.roofBadgeMatByCode.get(vehicleCode);
   if (cached) return cached;
 
@@ -471,13 +475,11 @@ function createRoofBadgeMaterial(
 
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
-  texture.anisotropy = 4;
+  texture.anisotropy = 1;
   texture.needsUpdate = true;
 
-  const material = new THREE.MeshStandardMaterial({
+  const material = new THREE.MeshLambertMaterial({
     map: texture,
-    roughness: 0.45,
-    metalness: 0.05,
   });
 
   resources.textures.push(texture);
@@ -506,9 +508,9 @@ function createSharedBusResources(): SharedBusResources {
   const acPodGeo = new THREE.BoxGeometry(1.55, 0.32, 3.3);
   const acGrillGeo = new THREE.BoxGeometry(1.22, 0.05, 2.75);
   const roofBadgeGeo = new THREE.PlaneGeometry(1.85, 1.15);
-  const wheelTireGeo = new THREE.CylinderGeometry(0.48, 0.48, 0.32, 14);
+  const wheelTireGeo = new THREE.CylinderGeometry(0.48, 0.48, 0.32, 10);
   wheelTireGeo.rotateZ(Math.PI / 2);
-  const wheelRimGeo = new THREE.CylinderGeometry(0.26, 0.26, 0.34, 10);
+  const wheelRimGeo = new THREE.CylinderGeometry(0.26, 0.26, 0.34, 8);
   wheelRimGeo.rotateZ(Math.PI / 2);
   const mirrorArmGeo = new THREE.BoxGeometry(0.26, 0.06, 0.06);
   const mirrorHeadGeo = new THREE.BoxGeometry(0.12, 0.38, 0.2);
@@ -517,81 +519,34 @@ function createSharedBusResources(): SharedBusResources {
   const brakeBarGeo = new THREE.BoxGeometry(1.4, 0.1, 0.08);
   const shadowGeo = new THREE.PlaneGeometry(BUS_WIDTH_M * 1.4, BUS_LENGTH_M * 1.14);
   shadowGeo.rotateX(-Math.PI / 2);
-  const statusRingGeo = new THREE.RingGeometry(BUS_LENGTH_M * 0.56, BUS_LENGTH_M * 0.64, 32);
+  const statusRingGeo = new THREE.RingGeometry(BUS_LENGTH_M * 0.56, BUS_LENGTH_M * 0.64, 24);
   statusRingGeo.rotateX(-Math.PI / 2);
 
-  const whiteBodyMat = new THREE.MeshStandardMaterial({
-    color: 0xf8fafc,
-    roughness: 0.42,
-    metalness: 0.08,
-  });
-  const orangeTrimMat = new THREE.MeshStandardMaterial({
-    color: 0xf37021,
-    roughness: 0.35,
-    metalness: 0.12,
-  });
-  const glassMat = new THREE.MeshStandardMaterial({
-    color: 0x0f172a,
-    roughness: 0.16,
-    metalness: 0.45,
-  });
-  const darkAccentMat = new THREE.MeshStandardMaterial({
-    color: 0x1e293b,
-    roughness: 0.55,
-    metalness: 0.2,
-  });
-  const acPodMat = new THREE.MeshStandardMaterial({
-    color: 0xe2e8f0,
-    roughness: 0.5,
-    metalness: 0.1,
-  });
-  const tireMat = new THREE.MeshStandardMaterial({
-    color: 0x1e293b,
-    roughness: 0.85,
-    metalness: 0.05,
-  });
-  const rimMat = new THREE.MeshStandardMaterial({
-    color: 0xcbd5e1,
-    roughness: 0.3,
-    metalness: 0.65,
-  });
-  const sideBrandingLeftMat = new THREE.MeshStandardMaterial({
-    map: sideBrandingLeftTex,
-    roughness: 0.38,
-    metalness: 0.06,
-  });
-  const sideBrandingRightMat = new THREE.MeshStandardMaterial({
-    map: sideBrandingRightTex,
-    roughness: 0.38,
-    metalness: 0.06,
-  });
-  const frontBrandingMat = new THREE.MeshStandardMaterial({
-    map: frontBrandingTex,
-    roughness: 0.4,
-    metalness: 0.08,
-  });
-  const rearBrandingMat = new THREE.MeshStandardMaterial({
-    map: rearBrandingTex,
-    roughness: 0.4,
-    metalness: 0.08,
-  });
-  const headlightMat = new THREE.MeshStandardMaterial({
+  const whiteBodyMat = new THREE.MeshLambertMaterial({ color: 0xf8fafc });
+  const orangeTrimMat = new THREE.MeshLambertMaterial({ color: 0xf37021 });
+  const glassMat = new THREE.MeshLambertMaterial({ color: 0x0f172a });
+  const darkAccentMat = new THREE.MeshLambertMaterial({ color: 0x1e293b });
+  const acPodMat = new THREE.MeshLambertMaterial({ color: 0xe2e8f0 });
+  const tireMat = new THREE.MeshLambertMaterial({ color: 0x1e293b });
+  const rimMat = new THREE.MeshLambertMaterial({ color: 0xcbd5e1 });
+  const sideBrandingLeftMat = new THREE.MeshLambertMaterial({ map: sideBrandingLeftTex });
+  const sideBrandingRightMat = new THREE.MeshLambertMaterial({ map: sideBrandingRightTex });
+  const frontBrandingMat = new THREE.MeshLambertMaterial({ map: frontBrandingTex });
+  const rearBrandingMat = new THREE.MeshLambertMaterial({ map: rearBrandingTex });
+  const headlightMat = new THREE.MeshLambertMaterial({
     color: 0xfef9c3,
     emissive: 0xfef08a,
     emissiveIntensity: 0.9,
-    roughness: 0.2,
   });
-  const taillightRunningMat = new THREE.MeshStandardMaterial({
+  const taillightRunningMat = new THREE.MeshLambertMaterial({
     color: 0x991b1b,
     emissive: 0x7f1d1d,
     emissiveIntensity: 0.35,
-    roughness: 0.3,
   });
-  const taillightBrakingMat = new THREE.MeshStandardMaterial({
+  const taillightBrakingMat = new THREE.MeshLambertMaterial({
     color: 0xef4444,
     emissive: 0xdc2626,
     emissiveIntensity: 1.6,
-    roughness: 0.2,
   });
   const shadowMat = new THREE.MeshBasicMaterial({
     map: shadowTex,
@@ -859,6 +814,8 @@ function buildBusMeshInstance(
     rightTailMesh,
     brakeBarMesh,
     statusRingMesh,
+    lastBraking: null,
+    lastRingMode: "none",
   };
 }
 
@@ -873,10 +830,12 @@ export function Bus3DLayer({
   routeGeometries,
   selectedTripId = null,
   followedTripId = null,
+  motionChannel,
 }: Bus3DLayerProps) {
   const { map, styleVersion, styleReady, theme } = useMapContext();
 
   const posesRef = useRef<Map<string, BusPoseSnapshot>>(new Map());
+  const seenIdsRef = useRef<Set<string>>(new Set());
   const selectedTripIdRef = useRef<string | null>(selectedTripId);
   selectedTripIdRef.current = selectedTripId;
   const followedTripIdRef = useRef<string | null>(followedTripId);
@@ -890,7 +849,8 @@ export function Bus3DLayer({
   const handleInterpolatedFrame = useCallback(
     (interpolated: readonly InterpolatedVehicle[]) => {
       const poses = posesRef.current;
-      const seen = new Set<string>();
+      const seen = seenIdsRef.current;
+      seen.clear();
       let changed = false;
 
       for (let i = 0; i < interpolated.length; i += 1) {
@@ -942,10 +902,16 @@ export function Bus3DLayer({
     [map],
   );
 
+  useEffect(() => {
+    if (!motionChannel) return;
+    return motionChannel.subscribe(handleInterpolatedFrame);
+  }, [motionChannel, handleInterpolatedFrame]);
+
   useInterpolatedVehicles(vehicles, {
     onFrame: handleInterpolatedFrame,
     emitReactState: false,
     routeGeometries,
+    enabled: !motionChannel,
   });
 
   // Trigger a clean repaint whenever selection/follow/theme changes
@@ -990,7 +956,9 @@ export function Bus3DLayer({
     let resources: SharedBusResources | null = null;
     let hemiLight: THREE.HemisphereLight | null = null;
     let sunLight: THREE.DirectionalLight | null = null;
+    let lastAppliedTheme: MapTheme | null = null;
     const busMeshes = new Map<string, BusMeshInstance>();
+    const activeIds = new Set<string>();
 
     const customLayer: maplibregl.CustomLayerInterface = {
       id: BUS_3D_LAYER_ID,
@@ -1002,16 +970,12 @@ export function Bus3DLayer({
           scene = new THREE.Scene();
           camera = new THREE.Camera();
 
-          hemiLight = new THREE.HemisphereLight(0xffffff, 0xcbd5e1, 1.35);
+          hemiLight = new THREE.HemisphereLight(0xffffff, 0xcbd5e1, 1.5);
           scene.add(hemiLight);
 
-          sunLight = new THREE.DirectionalLight(0xfffbeb, 1.3);
+          sunLight = new THREE.DirectionalLight(0xfffbeb, 1.2);
           sunLight.position.set(120, 220, 90);
           scene.add(sunLight);
-
-          const fillLight = new THREE.DirectionalLight(0xe2e8f0, 0.6);
-          fillLight.position.set(-140, 140, -110);
-          scene.add(fillLight);
 
           resources = createSharedBusResources();
 
@@ -1034,10 +998,11 @@ export function Bus3DLayer({
         const mainMatrix = options?.defaultProjectionData?.mainMatrix;
         if (!mainMatrix) return;
 
-        const isDark = themeRef.current === "dark";
-        if (hemiLight && sunLight) {
-          hemiLight.intensity = isDark ? 1.15 : 1.38;
-          sunLight.intensity = isDark ? 1.05 : 1.3;
+        const currentTheme = themeRef.current;
+        if (lastAppliedTheme !== currentTheme && hemiLight && sunLight) {
+          const isDark = currentTheme === "dark";
+          hemiLight.intensity = isDark ? 1.25 : 1.5;
+          sunLight.intensity = isDark ? 1.0 : 1.2;
           resources.headlightMat.emissiveIntensity = isDark ? 1.65 : 0.85;
           resources.sideBrandingLeftMat.emissive.setHex(isDark ? 0x1e293b : 0x0b1120);
           resources.sideBrandingLeftMat.emissiveIntensity = isDark ? 0.35 : 0;
@@ -1045,12 +1010,13 @@ export function Bus3DLayer({
           resources.sideBrandingRightMat.emissiveIntensity = isDark ? 0.35 : 0;
           resources.rearBrandingMat.emissive.setHex(isDark ? 0x1e293b : 0x0b1120);
           resources.rearBrandingMat.emissiveIntensity = isDark ? 0.35 : 0;
+          lastAppliedTheme = currentTheme;
         }
 
         const currentZoom = map.getZoom();
         const zoomScale = computeBusZoomScale(currentZoom);
         const poses = posesRef.current;
-        const activeIds = new Set<string>();
+        activeIds.clear();
         const viewBounds = map.getBounds();
         const padDeg = 0.008;
         const minLng = viewBounds.getWest() - padDeg;
@@ -1104,22 +1070,33 @@ export function Bus3DLayer({
 
           // Bright red brake lights when stopped/dwelling/waiting at red light
           const isBraking = pose.speedKmh <= BUS_BRAKE_SPEED_THRESHOLD_KMH;
-          const tailMat = isBraking
-            ? resources.taillightBrakingMat
-            : resources.taillightRunningMat;
-          instance.leftTailMesh.material = tailMat;
-          instance.rightTailMesh.material = tailMat;
-          instance.brakeBarMesh.material = tailMat;
+          if (instance.lastBraking !== isBraking) {
+            const tailMat = isBraking
+              ? resources.taillightBrakingMat
+              : resources.taillightRunningMat;
+            instance.leftTailMesh.material = tailMat;
+            instance.rightTailMesh.material = tailMat;
+            instance.brakeBarMesh.material = tailMat;
+            instance.lastBraking = isBraking;
+          }
 
           const outOfFuel = isVehicleOutOfFuel({ fuelLevelPct: pose.fuelLevelPct });
-          if (outOfFuel) {
-            instance.statusRingMesh.visible = true;
-            instance.statusRingMesh.material = resources.outOfFuelRingMat;
-          } else if (isHighlighted) {
-            instance.statusRingMesh.visible = true;
-            instance.statusRingMesh.material = resources.selectedRingMat;
-          } else {
-            instance.statusRingMesh.visible = false;
+          const nextRingMode: "none" | "selected" | "outOfFuel" = outOfFuel
+            ? "outOfFuel"
+            : isHighlighted
+              ? "selected"
+              : "none";
+          if (instance.lastRingMode !== nextRingMode) {
+            if (nextRingMode === "outOfFuel") {
+              instance.statusRingMesh.visible = true;
+              instance.statusRingMesh.material = resources.outOfFuelRingMat;
+            } else if (nextRingMode === "selected") {
+              instance.statusRingMesh.visible = true;
+              instance.statusRingMesh.material = resources.selectedRingMat;
+            } else {
+              instance.statusRingMesh.visible = false;
+            }
+            instance.lastRingMode = nextRingMode;
           }
         }
 

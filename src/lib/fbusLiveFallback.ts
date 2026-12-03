@@ -11,8 +11,7 @@ import type {
 } from "@/types/telemetry";
 
 const LIVE_FALLBACK_TIMEOUT_MS = 4500;
-const LIVE_FALLBACK_CACHE_TTL_MS = 2000;
-const TRAFFIC_JAM_SPEED_KMH = 12;
+const LIVE_FALLBACK_CACHE_TTL_MS = 900;
 const LOW_FUEL_PCT = 15;
 
 interface CachedFallback {
@@ -167,8 +166,20 @@ export function buildFleetSnapshotFromFbusPayload(
       rawHeading !== null ? ((Math.round(rawHeading) % 360) + 360) % 360 : 0;
 
     const baseStopDist = computeStopDistanceKm(trip.stops, currentStopIdx);
-    const progressKm = Math.max(0, Math.min(totalDistanceKm, baseStopDist));
+    const nextStopDist = computeStopDistanceKm(trip.stops, nextStopIdx);
     const distToNextKm = haversineKm(lat, lng, nextStop.lat, nextStop.lng);
+    const currentStop = trip.stops[currentStopIdx] ?? firstStop;
+    const distFromCurrentKm = haversineKm(currentStop.lat, currentStop.lng, lat, lng);
+    const segmentDistKm = Math.max(0, nextStopDist - baseStopDist);
+    const segSumKm = distFromCurrentKm + distToNextKm;
+    const segmentFraction =
+      hasLive && segmentDistKm > 0 && segSumKm > 0.001
+        ? Math.max(0, Math.min(1, distFromCurrentKm / segSumKm))
+        : 0;
+    const progressKm = Math.max(
+      0,
+      Math.min(totalDistanceKm, baseStopDist + segmentDistKm * segmentFraction),
+    );
     const etaToNextStopSec =
       hasLive && speedKmh > 1 ? Math.round((distToNextKm / speedKmh) * 3600) : null;
 
@@ -195,7 +206,7 @@ export function buildFleetSnapshotFromFbusPayload(
       remainingDwellSec: 0,
       progressKm,
       totalDistanceKm,
-      manualTrafficJam: hasLive && speedKmh < TRAFFIC_JAM_SPEED_KMH,
+      manualTrafficJam: false,
       inRushHourHotspotId: null,
       lowFuelWarning: fuelLevelPct <= LOW_FUEL_PCT,
       etaToNextStopSec,

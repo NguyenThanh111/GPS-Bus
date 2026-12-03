@@ -32,6 +32,7 @@ import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { GlassPanel } from "@/components/ui/GlassPanel";
 import { buildRouteKey, THUDUC_STOPS } from "@/data/thuduc-stops";
+import { useVehicleMotionChannel } from "@/hooks/useInterpolatedVehicles";
 import { useSimulationController } from "@/hooks/useSimulationController";
 import {
   buildFallbackRouteGeometry,
@@ -52,6 +53,7 @@ export default function HomePage() {
   const [sidebarTab, setSidebarTab] = useState<TransitSidebarTab>("routes");
   const [dockExpanded, setDockExpanded] = useState(false);
   const [dockTab, setDockTab] = useState<SimulatorDockTab>("fleet");
+  const [mapZoom, setMapZoom] = useState<number>(14.2);
   const mapRef = useRef<maplibregl.Map | null>(null);
   const is3D = viewMode === "3d";
 
@@ -517,6 +519,10 @@ export default function HomePage() {
 
   const handleMapReady = useCallback((map: maplibregl.Map) => {
     mapRef.current = map;
+    setMapZoom(map.getZoom());
+    map.on("zoomend", () => {
+      setMapZoom(map.getZoom());
+    });
   }, []);
 
   const handleToggleViewMode = useCallback(() => {
@@ -547,6 +553,8 @@ export default function HomePage() {
       return next;
     });
   }, [followedTripId]);
+
+  const motionChannel = useVehicleMotionChannel(displayedVehicles, sim.routeGeometries);
 
   return (
     <main className="gps-bus-workspace relative h-[100dvh] w-full overflow-hidden">
@@ -581,9 +589,13 @@ export default function HomePage() {
           routeGeometries={sim.routeGeometries}
           selectedTripId={selectedBusTripId}
           followedTripId={followedTripId}
+          motionChannel={motionChannel}
         />
 
-        <TrafficLightLayer simulatedEpochMs={simulatedEpochMs} />
+        <TrafficLightLayer
+          simulatedEpochMs={simulatedEpochMs}
+          enabled={followedTripId !== null || mapZoom >= 14.8}
+        />
 
         <BusMarkerLayer
           vehicles={displayedVehicles}
@@ -597,6 +609,7 @@ export default function HomePage() {
           showPopupOnClick
           hide2DBusBody={is3D}
           chaseCamera3D={is3D}
+          motionChannel={motionChannel}
         />
 
         <StopEtaPopup
