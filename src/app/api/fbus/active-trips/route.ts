@@ -4,7 +4,7 @@ import {
   resolveFbusRequestTarget,
 } from "@/lib/fbusNormalizer";
 
-const ACTIVE_TRIPS_TIMEOUT_MS = 5000;
+const ACTIVE_TRIPS_TIMEOUT_MS = 8000;
 const NO_STORE_HEADERS = { "Cache-Control": "no-store" } as const;
 
 function isTimeoutError(error: unknown): boolean {

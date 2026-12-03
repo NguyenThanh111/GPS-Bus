@@ -10,8 +10,8 @@ import type {
 
 export const PING_CADENCE_MS = 2000;
 export const ACTIVE_TRIPS_REFRESH_MS = 30000;
-export const CLIENT_PING_TIMEOUT_MS = 4500;
-export const CLIENT_ACTIVE_TRIPS_TIMEOUT_MS = 7000;
+export const CLIENT_PING_TIMEOUT_MS = 7500;
+export const CLIENT_ACTIVE_TRIPS_TIMEOUT_MS = 9000;
 export const AUTH_CIRCUIT_BREAKER_THRESHOLD = 5;
 export const MAX_TELEMETRY_LOG_ENTRIES = 20;
 
