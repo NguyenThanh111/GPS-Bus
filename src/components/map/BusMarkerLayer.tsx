@@ -21,6 +21,11 @@ import {
   type InterpolatedVehicle,
 } from "@/hooks/useInterpolatedVehicles";
 import {
+  stepChaseCameraRig,
+  type ChaseCameraPose,
+  type ChaseCameraState,
+} from "@/lib/chaseCamera";
+import {
   formatEtaVi,
   isVehicleCongested,
   isVehicleLowFuel,
@@ -42,6 +47,8 @@ export interface BusMarkerLayerProps {
   onRefuelVehicle?: (tripId: string) => void;
   showPopupOnClick?: boolean;
   hide2DBusBody?: boolean;
+  /** When true and `followedTripId` is set, locks a 3D third-person chase camera behind the bus tail. */
+  chaseCamera3D?: boolean;
 }
 
 interface MarkerHandle {
@@ -58,6 +65,23 @@ interface MarkerHandle {
 
 function computeScreenHeadingDeg(worldHeadingDeg: number, map: maplibregl.Map): number {
   return normalizeAngle360(worldHeadingDeg - map.getBearing());
+}
+
+function readMapCameraPose(map: maplibregl.Map): ChaseCameraPose {
+  const center = map.getCenter();
+  return {
+    center: [center.lng, center.lat],
+    bearing: map.getBearing(),
+    pitch: map.getPitch(),
+    zoom: map.getZoom(),
+  };
+}
+
+function readReducedMotion(): boolean {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+    return false;
+  }
+  return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 }
 
 function getMarkerPalette(
@@ -322,6 +346,7 @@ export function BusMarkerLayer({
   onRefuelVehicle,
   showPopupOnClick = true,
   hide2DBusBody = false,
+  chaseCamera3D = false,
 }: BusMarkerLayerProps) {
   const { map, theme } = useMapContext();
   const isDark = theme === "dark";
@@ -333,6 +358,14 @@ export function BusMarkerLayer({
   const markersRef = useRef<Map<string, MarkerHandle>>(new Map());
   const popupRef = useRef<maplibregl.Popup | null>(null);
   const [popupContainer, setPopupContainer] = useState<HTMLDivElement | null>(null);
+  const chaseStateRef = useRef<ChaseCameraState | null>(null);
+  const latestFollowedPoseRef = useRef<{
+    tripId: string;
+    lat: number;
+    lng: number;
+    headingDeg: number;
+    snapped: boolean;
+  } | null>(null);
 
   const selectedTripIdRef = useRef(activeSelectedTripId);
   selectedTripIdRef.current = activeSelectedTripId;
@@ -342,6 +375,8 @@ export function BusMarkerLayer({
   isDarkRef.current = isDark;
   const hide2DBusBodyRef = useRef(hide2DBusBody);
   hide2DBusBodyRef.current = hide2DBusBody;
+  const chaseCamera3DRef = useRef(chaseCamera3D);
+  chaseCamera3DRef.current = chaseCamera3D;
   const isControlledSelectionRef = useRef(selectedTripId !== undefined);
   isControlledSelectionRef.current = selectedTripId !== undefined;
   const onSelectVehicleRef = useRef(onSelectVehicle);
@@ -383,7 +418,11 @@ export function BusMarkerLayer({
 
       const hideBody = hide2DBusBodyRef.current;
       handle.rotatorEl.style.display = hideBody ? "none" : "flex";
-      handle.badgeStackEl.style.marginBottom = hideBody ? "22px" : "2px";
+      handle.badgeStackEl.style.marginBottom = hideBody
+        ? isFollowed && chaseCamera3DRef.current
+          ? "44px"
+          : "22px"
+        : "2px";
 
       handle.svgBodyPath.setAttribute("fill", palette.bodyFill);
       handle.svgBodyPath.setAttribute("stroke", palette.bodyStroke);
@@ -395,11 +434,51 @@ export function BusMarkerLayer({
     [],
   );
 
+  const applyChaseCameraFrame = useCallback(
+    (
+      mapInstance: maplibregl.Map,
+      pose: {
+        tripId: string;
+        lat: number;
+        lng: number;
+        headingDeg: number;
+        snapped: boolean;
+      },
+      nowMs: number,
+    ): boolean => {
+      const prev = chaseStateRef.current;
+      if (prev && prev.tripId === pose.tripId && nowMs - prev.lastFrameMs < 1) {
+        return prev.entryFrom !== null && prev.entryDurationMs > 0;
+      }
+
+      const result = stepChaseCameraRig(prev, {
+        tripId: pose.tripId,
+        lat: pose.lat,
+        lng: pose.lng,
+        headingDeg: pose.headingDeg,
+        snapped: pose.snapped,
+        nowMs,
+        reducedMotion: readReducedMotion(),
+        currentCamera: readMapCameraPose(mapInstance),
+      });
+      chaseStateRef.current = result.state;
+      mapInstance.jumpTo({
+        center: result.camera.center,
+        bearing: result.camera.bearing,
+        pitch: result.camera.pitch,
+        zoom: result.camera.zoom,
+      });
+      return result.isBlendingEntry;
+    },
+    [],
+  );
+
   // Imperative 60fps rAF frame handler: zero React reconciliation while gliding
   const handleInterpolatedFrame = useCallback(
     (interpolated: readonly InterpolatedVehicle[]) => {
       if (!map) return;
 
+      const nowMs = typeof performance !== "undefined" ? performance.now() : Date.now();
       for (let i = 0; i < interpolated.length; i += 1) {
         const vehicle = interpolated[i];
         const handle = markersRef.current.get(vehicle.tripId);
@@ -410,7 +489,21 @@ export function BusMarkerLayer({
         }
 
         if (followedTripIdRef.current === vehicle.tripId) {
-          map.jumpTo({ center: [vehicle.lng, vehicle.lat] });
+          const pose = {
+            tripId: vehicle.tripId,
+            lat: vehicle.lat,
+            lng: vehicle.lng,
+            headingDeg: vehicle.headingDeg,
+            snapped: vehicle.snapped,
+          };
+          latestFollowedPoseRef.current = pose;
+
+          if (chaseCamera3DRef.current) {
+            applyChaseCameraFrame(map, pose, nowMs);
+          } else {
+            chaseStateRef.current = null;
+            map.jumpTo({ center: [vehicle.lng, vehicle.lat] });
+          }
         }
 
         if (popupRef.current && selectedTripIdRef.current === vehicle.tripId) {
@@ -418,7 +511,7 @@ export function BusMarkerLayer({
         }
       }
     },
-    [map],
+    [map, applyChaseCameraFrame],
   );
 
   // Sync MapLibre Marker lifecycles BEFORE useInterpolatedVehicles so initial synchronous onFrame always finds newly added markers
@@ -457,6 +550,7 @@ export function BusMarkerLayer({
     followedTripId,
     isDark,
     hide2DBusBody,
+    chaseCamera3D,
     handleMarkerClick,
     applyMarkerAppearance,
   ]);
@@ -497,34 +591,100 @@ export function BusMarkerLayer({
     };
   }, [map]);
 
-  // Auto-cancel Follow Bus ONLY when user manually drags or zooms (Boolean(e.originalEvent) === true)
+  // Auto-cancel Follow Bus ONLY when user manually drags, zooms, rotates, or pitches (Boolean(e.originalEvent) === true)
   useEffect(() => {
     if (!map || !followedTripId) return;
 
     const handleUserMapInteraction = (event: { originalEvent?: Event }) => {
       if (Boolean(event.originalEvent)) {
+        chaseStateRef.current = null;
         onCancelFollowRef.current?.();
       }
     };
 
     map.on("dragstart", handleUserMapInteraction);
     map.on("zoomstart", handleUserMapInteraction);
+    map.on("rotatestart", handleUserMapInteraction);
+    map.on("pitchstart", handleUserMapInteraction);
 
     return () => {
       map.off("dragstart", handleUserMapInteraction);
       map.off("zoomstart", handleUserMapInteraction);
+      map.off("rotatestart", handleUserMapInteraction);
+      map.off("pitchstart", handleUserMapInteraction);
     };
   }, [map, followedTripId]);
 
-  // Center immediately when user activates Follow Bus (even if bus is currently paused/dwelling)
+  const hasFollowedVehicle = Boolean(
+    followedTripId && vehicles.some((vehicle) => vehicle.tripId === followedTripId),
+  );
+
+  // Engage camera immediately when user activates Follow Bus or switches 2D -> 3D (including smooth live-target entry glide behind tail)
   useEffect(() => {
-    if (!map || !followedTripId) return;
+    if (!map || !followedTripId || !hasFollowedVehicle) {
+      chaseStateRef.current = null;
+      latestFollowedPoseRef.current = null;
+      return;
+    }
+
     const target = vehicles.find((vehicle) => vehicle.tripId === followedTripId);
     if (!target) return;
-    map.jumpTo({ center: [target.lng, target.lat] });
-    // Only jump immediately on followedTripId change; ongoing updates happen inside handleInterpolatedFrame
+
+    const seedPose =
+      latestFollowedPoseRef.current && latestFollowedPoseRef.current.tripId === followedTripId
+        ? latestFollowedPoseRef.current
+        : {
+            tripId: target.tripId,
+            lat: target.lat,
+            lng: target.lng,
+            headingDeg: target.headingDeg,
+            snapped: false,
+          };
+    latestFollowedPoseRef.current = seedPose;
+
+    if (!chaseCamera3D) {
+      chaseStateRef.current = null;
+      map.jumpTo({ center: [seedPose.lng, seedPose.lat] });
+      return;
+    }
+
+    // Reset rig so it glides smoothly from the current overview camera down behind the bus tail
+    chaseStateRef.current = null;
+    const startNowMs = typeof performance !== "undefined" ? performance.now() : Date.now();
+    let stillBlending = applyChaseCameraFrame(map, seedPose, startNowMs);
+    if (!stillBlending || typeof window === "undefined") {
+      return;
+    }
+
+    let rafId: number | null = null;
+    const stepEntryGlide = (frameNowMs: number) => {
+      if (followedTripIdRef.current !== followedTripId || !chaseCamera3DRef.current) {
+        rafId = null;
+        return;
+      }
+      const activePose = latestFollowedPoseRef.current;
+      if (!activePose || activePose.tripId !== followedTripId) {
+        rafId = null;
+        return;
+      }
+      stillBlending = applyChaseCameraFrame(map, activePose, frameNowMs);
+      if (stillBlending) {
+        rafId = window.requestAnimationFrame(stepEntryGlide);
+      } else {
+        rafId = null;
+      }
+    };
+
+    rafId = window.requestAnimationFrame(stepEntryGlide);
+
+    return () => {
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+      }
+    };
+    // Only trigger entry glide when followedTripId, target availability, or chaseCamera3D changes; ongoing 60fps chase happens inside handleInterpolatedFrame
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [map, followedTripId]);
+  }, [map, followedTripId, hasFollowedVehicle, chaseCamera3D, applyChaseCameraFrame]);
 
   const selectedVehicle = useMemo(
     () =>
@@ -743,7 +903,13 @@ export function BusMarkerLayer({
             ) : (
               <Navigation className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
             )}
-            {isFollowing ? "Đang bám theo" : "Bám theo xe"}
+            {isFollowing
+              ? chaseCamera3D
+                ? "Đang theo xe 3D"
+                : "Đang theo dõi"
+              : chaseCamera3D
+                ? "Góc nhìn theo xe"
+                : "Theo dõi xe"}
           </Button>
         ) : null}
 

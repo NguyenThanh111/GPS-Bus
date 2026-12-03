@@ -33,6 +33,7 @@ export interface TransitSidebarProps {
   selectedTripId: string | null;
   selectedStopLocationId?: string | null;
   followedTripId?: string | null;
+  focusedTripId?: string | null;
   isLoading?: boolean;
   theme?: MapTheme;
   isOpen?: boolean;
@@ -46,6 +47,9 @@ export interface TransitSidebarProps {
   onSelectRoute: (tripId: string | null) => void;
   onSelectStop?: (stop: TripStop) => void;
   onToggleFollow?: (tripId: string) => void;
+  onStartFixedTrip?: (tripId: string) => void;
+  onPauseVehicle?: (tripId: string) => void;
+  onExitFocusMode?: () => void;
   fbusWebUrl?: string | null;
 }
 
@@ -59,6 +63,7 @@ export function TransitSidebar({
   selectedTripId,
   selectedStopLocationId = null,
   followedTripId = null,
+  focusedTripId = null,
   isLoading = false,
   theme = "light",
   isOpen,
@@ -72,6 +77,9 @@ export function TransitSidebar({
   onSelectRoute,
   onSelectStop,
   onToggleFollow,
+  onStartFixedTrip,
+  onPauseVehicle,
+  onExitFocusMode,
   fbusWebUrl,
 }: TransitSidebarProps) {
   const dark = theme === "dark";
@@ -236,11 +244,15 @@ export function TransitSidebar({
               selectedTripId={selectedTripId}
               selectedStopLocationId={selectedStopLocationId}
               followedTripId={followedTripId}
+              focusedTripId={focusedTripId}
               isLoading={isLoading}
               dark={dark}
               onSelectRoute={onSelectRoute}
               onSelectStop={onSelectStop}
               onToggleFollow={onToggleFollow}
+              onStartFixedTrip={onStartFixedTrip}
+              onPauseVehicle={onPauseVehicle}
+              onExitFocusMode={onExitFocusMode}
             />
           ) : (
             <RoutePlannerTab

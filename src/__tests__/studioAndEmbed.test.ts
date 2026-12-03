@@ -159,6 +159,47 @@ describe("Studio LIVE trip selection & Thu Duc cluster helpers", () => {
     runtime.dispose();
   });
 
+  it("focuses and starts a single fixed trip atomically via START_ONLY_VEHICLE while pausing others", () => {
+    const emitted: WorkerOutMessage[] = [];
+    const runtime = createSimWorkerRuntime((msg) => emitted.push(msg), {
+      initialSimulatedEpochMs: Date.parse("2026-12-03T02:00:00.000Z"),
+    });
+
+    const tripA = makeTrip({ tripId: "td-1", vehicleCode: "01", routeCode: "FB-01-IN" });
+    const tripB = makeTrip({ tripId: "td-2", vehicleCode: "02", routeCode: "FB-02-IN" });
+
+    runtime.handleMessage({
+      type: "SYNC_ACTIVE_TRIPS",
+      payload: {
+        dataSourceMode: "LIVE",
+        trips: [tripA, tripB].map((trip) => ({
+          trip,
+          geometry: buildFallbackRouteGeometry(buildRouteKey(trip.stops), trip.stops),
+        })),
+      },
+    });
+    runtime.handleMessage({ type: "START_ALL" });
+    emitted.length = 0;
+
+    runtime.handleMessage({
+      type: "START_ONLY_VEHICLE",
+      payload: { tripId: "td-2" },
+    });
+
+    expect(emitted).toHaveLength(1);
+    expect(emitted[0]?.type).toBe("STATE_UPDATE");
+    if (emitted[0]?.type === "STATE_UPDATE") {
+      const statusById = Object.fromEntries(
+        emitted[0].payload.vehicles.map((v) => [v.tripId, v.status]),
+      );
+      expect(statusById).toEqual({
+        "td-1": "PAUSED",
+        "td-2": "RUNNING",
+      });
+    }
+    runtime.dispose();
+  });
+
   it("guards sim.worker.ts against Next.js client DefinePlugin typeof-window dead-code elimination", () => {
     const workerSrc = readFileSync(
       resolve(process.cwd(), "src/engine/sim.worker.ts"),

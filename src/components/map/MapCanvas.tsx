@@ -142,7 +142,7 @@ export function MapCanvas({
       zoom: initialZoom,
       pitch: initialPitch,
       bearing: initialBearing,
-      maxPitch: 68,
+      maxPitch: 72,
       attributionControl: { compact: true },
     });
 

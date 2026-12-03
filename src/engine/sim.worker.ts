@@ -94,6 +94,10 @@ export function createSimWorkerRuntime(
         engine.startVehicle(message.payload.tripId, nowMs);
         emitStateUpdate(nowMs);
         break;
+      case "START_ONLY_VEHICLE":
+        engine.startOnlyVehicle(message.payload.tripId, nowMs);
+        emitStateUpdate(nowMs);
+        break;
       case "START_VEHICLES":
         for (const tripId of message.payload.tripIds) {
           engine.startVehicle(tripId, nowMs);
