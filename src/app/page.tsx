@@ -471,6 +471,7 @@ export default function HomePage() {
       />
 
       <SimulatorDock
+        theme={theme}
         expanded={dockExpanded}
         onExpandedChange={handleDockExpandedChange}
         activeTab={dockTab}
@@ -482,6 +483,7 @@ export default function HomePage() {
         liveError={sim.liveError}
         liveFetchedAtIso={sim.liveFetchedAtIso}
         thuDucTripCount={sim.thuDucTripIds.length}
+        thuDucTripIds={sim.thuDucTripIds}
         liveTripsByVehicleCode={sim.liveTripsByVehicleCode}
         telemetryLogs={sim.telemetryLogs}
         schedulerStatus={sim.schedulerStatus}

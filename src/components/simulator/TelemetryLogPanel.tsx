@@ -3,18 +3,21 @@
 import {
   AlertTriangle,
   CheckCircle2,
+  ChevronDown,
   Eye,
   EyeOff,
   KeyRound,
   Radio,
   RefreshCw,
   Server,
+  Settings2,
   ShieldAlert,
 } from "lucide-react";
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import type { PingSchedulerStatus } from "@/engine/pingScheduler";
+import { shouldAutoOpenApiConfig, summarizeTelemetryLogs } from "@/lib/studioFilters";
 import { formatUtc7Time } from "@/lib/timezone";
 import type { DataSourceMode, TelemetryPingLogEntry } from "@/types/simulator";
 
@@ -43,7 +46,7 @@ export function TelemetryLogPanel({
   isLoadingLive,
   liveError = null,
   liveFetchedAtIso,
-  dark = true,
+  dark = false,
   onModeChange,
   onUpdateCredentials,
   onRefreshLiveTrips,
@@ -53,6 +56,15 @@ export function TelemetryLogPanel({
   const [draftKey, setDraftKey] = useState(telemetryKey);
   const [showKey, setShowKey] = useState(false);
 
+  const autoOpen = shouldAutoOpenApiConfig({
+    pausedByAuthBreaker: schedulerStatus.pausedByAuthBreaker,
+    liveError,
+    fbusBaseUrl,
+    telemetryKey,
+  });
+
+  const [configOpen, setConfigOpen] = useState<boolean>(autoOpen);
+
   useEffect(() => {
     setDraftBaseUrl(fbusBaseUrl);
   }, [fbusBaseUrl]);
@@ -60,6 +72,13 @@ export function TelemetryLogPanel({
   useEffect(() => {
     setDraftKey(telemetryKey);
   }, [telemetryKey]);
+
+  // Auto-open API override drawer whenever an auth breaker, live error, or custom override activates
+  useEffect(() => {
+    if (autoOpen) {
+      setConfigOpen(true);
+    }
+  }, [autoOpen]);
 
   const handleSubmitCredentials = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -73,6 +92,16 @@ export function TelemetryLogPanel({
     ? formatUtc7Time(Date.parse(liveFetchedAtIso), true)
     : null;
 
+  const hasCustomOverride =
+    fbusBaseUrl.trim().length > 0 || telemetryKey.trim().length > 0;
+
+  const logSummary = useMemo(() => summarizeTelemetryLogs(logs), [logs]);
+
+  const dividerClass = dark ? "border-glass-border" : "border-whisper-border";
+  const mutedTextClass = dark ? "text-slate-300" : "text-muted-slate";
+  const subtleTextClass = dark ? "text-slate-400" : "text-caption-slate";
+  const criticalTextClass = dark ? "text-[#fca5a5]" : "text-[#b91c1c]";
+
   const inputClassName = `min-h-[44px] w-full rounded-xl border px-3 py-2 font-mono text-xs transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fpt-orange ${
     dark
       ? "border-glass-border bg-slate-900/75 text-slate-50 placeholder:text-slate-400"
@@ -80,35 +109,28 @@ export function TelemetryLogPanel({
   }`;
 
   return (
-    <div className="space-y-4 py-1">
-      {/* Hot Mock <-> Live mode switch */}
-      <div>
-        <p
-          className={`mb-1.5 text-xs font-semibold ${
-            dark ? "text-slate-300" : "text-muted-slate"
-          }`}
-        >
-          Chế độ nguồn dữ liệu (gạt nóng)
-        </p>
+    <div className="flex min-h-0 flex-1 flex-col">
+      {/* Top Connection Bar */}
+      <div className={`space-y-2 border-b px-3.5 py-2.5 ${dividerClass}`}>
         <div
           role="group"
           aria-label="Chuyển đổi chế độ Mock và Live"
-          className={`grid grid-cols-2 gap-1.5 rounded-xl border p-1 ${
+          className={`grid grid-cols-2 gap-1 rounded-xl border p-0.5 ${
             dark
               ? "border-glass-border bg-slate-900/65"
-              : "border-whisper-border bg-canvas"
+              : "border-whisper-border bg-slate-100/80"
           }`}
         >
           <button
             type="button"
             aria-pressed={dataSourceMode === "MOCK"}
             onClick={() => onModeChange("MOCK")}
-            className={`min-h-[44px] cursor-pointer rounded-lg px-3 text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-fpt-orange ${
+            className={`min-h-[44px] cursor-pointer rounded-lg px-2.5 text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-fpt-orange ${
               dataSourceMode === "MOCK"
                 ? "bg-fpt-orange text-white"
                 : dark
-                  ? "text-slate-300 hover:bg-slate-800/70"
-                  : "text-muted-slate hover:bg-surface"
+                  ? "text-slate-300 hover:bg-slate-800/70 hover:text-slate-50"
+                  : "text-muted-slate hover:bg-surface hover:text-fpt-navy"
             }`}
           >
             Mock Thủ Đức
@@ -117,25 +139,83 @@ export function TelemetryLogPanel({
             type="button"
             aria-pressed={dataSourceMode === "LIVE"}
             onClick={() => onModeChange("LIVE")}
-            className={`inline-flex min-h-[44px] cursor-pointer items-center justify-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-fpt-orange ${
+            className={`inline-flex min-h-[44px] cursor-pointer items-center justify-center gap-1.5 rounded-lg px-2.5 text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-fpt-orange ${
               dataSourceMode === "LIVE"
                 ? "bg-status-live text-white"
                 : dark
-                  ? "text-slate-300 hover:bg-slate-800/70"
-                  : "text-muted-slate hover:bg-surface"
+                  ? "text-slate-300 hover:bg-slate-800/70 hover:text-slate-50"
+                  : "text-muted-slate hover:bg-surface hover:text-fpt-navy"
             }`}
           >
             <Radio className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
             <span>Live F-BUS</span>
           </button>
         </div>
+
+        <div className="flex items-center gap-1.5">
+          <Button
+            variant="secondary"
+            size="sm"
+            dark={dark}
+            disabled={dataSourceMode !== "LIVE" || isLoadingLive}
+            onClick={() => void onRefreshLiveTrips()}
+            className="flex-1"
+          >
+            <RefreshCw className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+            <span className="truncate">
+              {isLoadingLive ? "Đang tải..." : "Làm mới chuyến"}
+            </span>
+          </Button>
+
+          <Button
+            variant={configOpen ? "secondary" : "ghost"}
+            size="sm"
+            dark={dark}
+            aria-expanded={configOpen}
+            aria-controls="gps-bus-api-config-drawer"
+            onClick={() => setConfigOpen((prev) => !prev)}
+            className={`flex-1 border ${
+              configOpen
+                ? dark
+                  ? "border-fpt-orange/40"
+                  : "border-fpt-orange/35 bg-fpt-orange-tint/60"
+                : dividerClass
+            }`}
+          >
+            <Settings2 className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+            <span className="truncate">Cấu hình API</span>
+            {hasCustomOverride ? (
+              <span
+                aria-hidden="true"
+                className="h-1.5 w-1.5 shrink-0 rounded-full bg-fpt-orange"
+              />
+            ) : null}
+            <ChevronDown
+              className={`h-3.5 w-3.5 shrink-0 transition-transform duration-200 ${
+                configOpen ? "rotate-180" : ""
+              }`}
+              strokeWidth={1.75}
+              aria-hidden="true"
+            />
+          </Button>
+        </div>
+
+        {fetchedTimeLabel ? (
+          <p className={`font-mono text-[11px] tabular-nums ${subtleTextClass}`}>
+            Đồng bộ gần nhất: {fetchedTimeLabel} UTC+7 (tự động mỗi 60s)
+          </p>
+        ) : null}
       </div>
 
-      {/* 5x 401/403 Auth circuit breaker banner */}
+      {/* Alert Banners */}
       {schedulerStatus.pausedByAuthBreaker ? (
         <div
           role="alert"
-          className="rounded-xl border border-[#dc2626]/40 bg-[#dc2626]/15 p-3 text-xs"
+          className={`border-b px-3.5 py-2.5 text-xs ${
+            dark
+              ? "border-[#dc2626]/40 bg-[#dc2626]/16"
+              : "border-[#dc2626]/25 bg-[#dc2626]/8"
+          }`}
         >
           <div className="flex items-start gap-2">
             <ShieldAlert
@@ -144,22 +224,14 @@ export function TelemetryLogPanel({
               aria-hidden="true"
             />
             <div className="min-w-0 flex-1">
-              <p
-                className={`font-semibold ${
-                  dark ? "text-[#fca5a5]" : "text-status-critical"
-                }`}
-              >
+              <p className={`font-semibold ${criticalTextClass}`}>
                 Tạm dừng bắn Telemetry sau 5 lỗi xác thực (401/403)
               </p>
-              <p
-                className={`mt-1 leading-relaxed ${
-                  dark ? "text-red-200/90" : "text-[#991b1b]"
-                }`}
-              >
+              <p className={`mt-1 leading-relaxed ${mutedTextClass}`}>
                 Kiểm tra lại khóa <span className="font-mono">X-Telemetry-Key</span> bên
                 dưới rồi bấm áp dụng hoặc tiếp tục để khôi phục luồng ping 2 giây.
               </p>
-              <div className="mt-2.5">
+              <div className="mt-2">
                 <Button
                   variant="primary"
                   size="sm"
@@ -174,11 +246,14 @@ export function TelemetryLogPanel({
         </div>
       ) : null}
 
-      {/* Inline active-trips sync error banner when operator is on Telemetry tab */}
       {dataSourceMode === "LIVE" && liveError && !schedulerStatus.pausedByAuthBreaker ? (
         <div
           role="alert"
-          className="rounded-xl border border-[#dc2626]/35 bg-[#dc2626]/12 p-3 text-xs leading-relaxed"
+          className={`border-b px-3.5 py-2.5 text-xs leading-relaxed ${
+            dark
+              ? "border-[#dc2626]/35 bg-[#dc2626]/14"
+              : "border-[#dc2626]/25 bg-[#dc2626]/8"
+          }`}
         >
           <div className="flex items-start gap-2">
             <AlertTriangle
@@ -187,12 +262,10 @@ export function TelemetryLogPanel({
               aria-hidden="true"
             />
             <div className="min-w-0 flex-1">
-              <p className={`font-semibold ${dark ? "text-[#fca5a5]" : "text-status-critical"}`}>
+              <p className={`font-semibold ${criticalTextClass}`}>
                 Lỗi đồng bộ active-trips từ F-BUS
               </p>
-              <p className={`mt-1 ${dark ? "text-slate-200" : "text-[#991b1b]"}`}>
-                {liveError}
-              </p>
+              <p className={`mt-1 ${mutedTextClass}`}>{liveError}</p>
               <div className="mt-2">
                 <Button
                   variant="secondary"
@@ -208,140 +281,119 @@ export function TelemetryLogPanel({
         </div>
       ) : null}
 
-      {/* Runtime Base URL & X-Telemetry-Key override form */}
-      <form
-        onSubmit={handleSubmitCredentials}
-        className={`space-y-3 border-t pt-3 ${
-          dark ? "border-glass-border" : "border-whisper-border"
-        }`}
-      >
-        <div>
-          <label
-            htmlFor="gps-bus-fbus-base-url"
-            className={`mb-1 flex items-center gap-1.5 text-xs font-semibold ${
-              dark ? "text-slate-300" : "text-muted-slate"
-            }`}
-          >
-            <Server className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
-            <span>Base URL F-BUS (tùy chọn ghi đè)</span>
-          </label>
-          <input
-            id="gps-bus-fbus-base-url"
-            type="url"
-            value={draftBaseUrl}
-            onChange={(event) => setDraftBaseUrl(event.target.value)}
-            placeholder="https://fbus-shuttle-reservation.onrender.com"
-            className={inputClassName}
-          />
-          <p
-            className={`mt-1 text-[11px] ${
-              dark ? "text-slate-400" : "text-caption-slate"
-            }`}
-          >
-            Để trống sẽ dùng <span className="font-mono">FBUS_API_BASE_URL</span> mặc định
-            trên server.
-          </p>
-        </div>
-
-        <div>
-          <label
-            htmlFor="gps-bus-telemetry-key"
-            className={`mb-1 flex items-center gap-1.5 text-xs font-semibold ${
-              dark ? "text-slate-300" : "text-muted-slate"
-            }`}
-          >
-            <KeyRound className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
-            <span>X-Telemetry-Key (tùy chọn ghi đè)</span>
-          </label>
-          <div className="relative flex items-center">
-            <input
-              id="gps-bus-telemetry-key"
-              type={showKey ? "text" : "password"}
-              value={draftKey}
-              onChange={(event) => setDraftKey(event.target.value)}
-              placeholder="Mặc định dùng khóa cấu hình server"
-              autoComplete="off"
-              className={`${inputClassName} pr-12`}
-            />
-            <button
-              type="button"
-              onClick={() => setShowKey((prev) => !prev)}
-              aria-label={showKey ? "Ẩn khóa X-Telemetry-Key" : "Hiện khóa X-Telemetry-Key"}
-              className={`absolute right-0.5 flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center rounded-xl transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-fpt-orange ${
-                dark
-                  ? "text-slate-400 hover:text-slate-100"
-                  : "text-caption-slate hover:text-fpt-navy"
-              }`}
+      {/* Collapsible API Override Drawer */}
+      {configOpen ? (
+        <form
+          id="gps-bus-api-config-drawer"
+          onSubmit={handleSubmitCredentials}
+          className={`space-y-2.5 border-b px-3.5 py-3 ${dividerClass} ${
+            dark ? "bg-slate-900/40" : "bg-slate-50/80"
+          }`}
+        >
+          <div>
+            <label
+              htmlFor="gps-bus-fbus-base-url"
+              className={`mb-1 flex items-center gap-1.5 text-xs font-semibold ${mutedTextClass}`}
             >
-              {showKey ? (
-                <EyeOff className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
-              ) : (
-                <Eye className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
-              )}
-            </button>
+              <Server className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
+              <span>Base URL F-BUS (tùy chọn ghi đè)</span>
+            </label>
+            <input
+              id="gps-bus-fbus-base-url"
+              type="url"
+              value={draftBaseUrl}
+              onChange={(event) => setDraftBaseUrl(event.target.value)}
+              placeholder="https://fbus-shuttle-reservation.onrender.com"
+              className={inputClassName}
+            />
+            <p className={`mt-1 text-[11px] ${subtleTextClass}`}>
+              Để trống sẽ dùng <span className="font-mono">FBUS_API_BASE_URL</span> mặc định
+              trên server.
+            </p>
           </div>
-        </div>
 
-        <div className="flex flex-wrap gap-2">
-          <Button variant="primary" size="sm" dark={dark} type="submit" className="flex-1">
+          <div>
+            <label
+              htmlFor="gps-bus-telemetry-key"
+              className={`mb-1 flex items-center gap-1.5 text-xs font-semibold ${mutedTextClass}`}
+            >
+              <KeyRound className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
+              <span>X-Telemetry-Key (tùy chọn ghi đè)</span>
+            </label>
+            <div className="relative flex items-center">
+              <input
+                id="gps-bus-telemetry-key"
+                type={showKey ? "text" : "password"}
+                value={draftKey}
+                onChange={(event) => setDraftKey(event.target.value)}
+                placeholder="Mặc định dùng khóa cấu hình server"
+                autoComplete="off"
+                className={`${inputClassName} pr-12`}
+              />
+              <button
+                type="button"
+                onClick={() => setShowKey((prev) => !prev)}
+                aria-label={showKey ? "Ẩn khóa X-Telemetry-Key" : "Hiện khóa X-Telemetry-Key"}
+                className={`absolute right-0.5 flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center rounded-xl transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-fpt-orange ${
+                  dark
+                    ? "text-slate-400 hover:text-slate-100"
+                    : "text-caption-slate hover:text-fpt-navy"
+                }`}
+              >
+                {showKey ? (
+                  <EyeOff className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
+                ) : (
+                  <Eye className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
+                )}
+              </button>
+            </div>
+          </div>
+
+          <Button variant="primary" size="sm" dark={dark} type="submit" className="w-full">
             Áp dụng cấu hình
           </Button>
-          <Button
-            variant="secondary"
-            size="sm"
-            dark={dark}
-            disabled={dataSourceMode !== "LIVE" || isLoadingLive}
-            onClick={() => void onRefreshLiveTrips()}
-            className="flex-1"
-          >
-            <RefreshCw className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
-            {isLoadingLive ? "Đang tải..." : "Làm mới chuyến"}
-          </Button>
-        </div>
+        </form>
+      ) : null}
 
-        {fetchedTimeLabel ? (
-          <p
-            className={`font-mono text-[11px] tabular-nums ${
-              dark ? "text-slate-400" : "text-caption-slate"
-            }`}
-          >
-            Đồng bộ active-trips gần nhất: {fetchedTimeLabel} UTC+7 (tự động mỗi 60s)
-          </p>
-        ) : null}
-      </form>
+      {/* Prominent Real-Time /ping Stream */}
+      <div className="flex min-h-0 flex-1 flex-col px-3.5 py-2.5">
+        <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex items-center gap-2">
+            <span className="font-semibold">Nhật ký /ping</span>
+            <span className={`font-mono text-[11px] tabular-nums ${subtleTextClass}`}>
+              {logs.length}/20
+            </span>
+          </div>
 
-      {/* 20-entry real-time ping log */}
-      <div
-        className={`border-t pt-3 ${
-          dark ? "border-glass-border" : "border-whisper-border"
-        }`}
-      >
-        <div className="mb-2 flex items-center justify-between gap-2 text-xs">
-          <span className="font-semibold">Nhật ký /ping thời gian thực</span>
-          <span
-            className={`font-mono text-[11px] tabular-nums ${
-              dark ? "text-slate-400" : "text-caption-slate"
-            }`}
-          >
-            {logs.length}/20 gói tin
-          </span>
+          {logSummary.total > 0 ? (
+            <Badge
+              variant={
+                logSummary.errorCount > 0
+                  ? "critical"
+                  : logSummary.slowCount > 0
+                    ? "warning"
+                    : "live"
+              }
+              dark={dark}
+              className="px-2 py-0 font-mono text-[10px] leading-5 tabular-nums"
+            >
+              {logSummary.okCount}/{logSummary.total} OK
+              {logSummary.avgLatencyMs !== null ? ` · ${logSummary.avgLatencyMs} ms` : ""}
+            </Badge>
+          ) : null}
         </div>
 
         {logs.length === 0 ? (
           <div
-            className={`rounded-xl border p-3 text-xs leading-relaxed ${
-              dark
-                ? "border-glass-border bg-slate-900/50 text-slate-300"
-                : "border-whisper-border bg-canvas text-muted-slate"
-            }`}
+            className={`border-t pt-3 text-xs leading-relaxed ${dividerClass} ${mutedTextClass}`}
           >
             {dataSourceMode === "MOCK"
               ? "Đang ở chế độ Mock Thủ Đức — không gửi HTTP /ping ra F-BUS Backend. Gạt sang Live F-BUS và bấm Chạy để quan sát gói tin."
-              : "Chưa có gói tin /ping nào được gửi. Bấm Chạy tất cả hoặc Chạy cụm Thủ Đức để bắt đầu bắn telemetry mỗi 2 giây."}
+              : "Chưa có gói tin /ping nào được gửi. Bấm Chạy tất cả hoặc Cụm Thủ Đức để bắt đầu bắn telemetry mỗi 2 giây."}
           </div>
         ) : (
           <ul
-            className={`max-h-56 divide-y overflow-y-auto ${
+            className={`min-h-0 flex-1 divide-y overflow-y-auto ${
               dark ? "divide-glass-border" : "divide-whisper-border"
             }`}
           >
@@ -376,16 +428,16 @@ export function TelemetryLogPanel({
                         aria-hidden="true"
                       />
                     )}
-                    <span className={dark ? "text-slate-400" : "text-caption-slate"}>
-                      {timeText}
-                    </span>
+                    <span className={subtleTextClass}>{timeText}</span>
                     <span className="truncate font-semibold">Xe {entry.vehicleCode}</span>
                   </div>
 
                   <div className="flex shrink-0 items-center gap-1.5">
                     {entry.error ? (
                       <span
-                        className="max-w-28 truncate font-sans text-[11px] text-status-critical"
+                        className={`max-w-28 truncate font-sans text-[11px] ${
+                          dark ? "text-[#f87171]" : "text-[#b91c1c]"
+                        }`}
                         title={entry.error}
                       >
                         {entry.error}
@@ -397,10 +449,10 @@ export function TelemetryLogPanel({
                     <span
                       className={`w-14 text-right ${
                         isSlow
-                          ? "font-semibold text-status-warning"
-                          : dark
-                            ? "text-slate-300"
-                            : "text-muted-slate"
+                          ? dark
+                            ? "font-semibold text-[#fbbf24]"
+                            : "font-semibold text-[#b45309]"
+                          : mutedTextClass
                       }`}
                     >
                       {Math.round(entry.latencyMs)} ms
