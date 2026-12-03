@@ -28,6 +28,7 @@ import {
   computeStudioFleetCounts,
   filterStudioVehicles,
   resolveExpandedVehicleTripId,
+  shouldSyncAccordionToSelectedTrip,
   type StudioFleetFilter,
 } from "@/lib/studioFilters";
 import type {
@@ -157,28 +158,50 @@ export function SimulatorDock({
     [vehicles, showFleetFilters, fleetFilter, thuDucTripIdSet],
   );
 
-  // Single-open accordion state: defaults to first vehicle, auto-syncs with selectedTripId
+  // Single-open accordion state: defaults to first vehicle, auto-syncs only when selectedTripId changes
   const userCollapsedRef = useRef(false);
+  const lastSyncedSelectedTripIdRef = useRef<string | null>(null);
+  const pendingExpandedTripIdRef = useRef<string | null>(null);
   const [expandedVehicleTripId, setExpandedVehicleTripId] = useState<string | null>(
     () => vehicles[0]?.tripId ?? null,
   );
 
   useEffect(() => {
-    if (selectedTripId && vehicles.some((vehicle) => vehicle.tripId === selectedTripId)) {
+    if (!selectedTripId) {
+      lastSyncedSelectedTripIdRef.current = null;
+      return;
+    }
+    if (
+      shouldSyncAccordionToSelectedTrip({
+        selectedTripId,
+        lastSyncedSelectedTripId: lastSyncedSelectedTripIdRef.current,
+        availableVehicles: visibleVehicles,
+      })
+    ) {
+      lastSyncedSelectedTripIdRef.current = selectedTripId;
       userCollapsedRef.current = false;
       setExpandedVehicleTripId(selectedTripId);
     }
-  }, [selectedTripId, vehicles]);
+  }, [selectedTripId, visibleVehicles]);
 
   useEffect(() => {
+    const pendingTripId = pendingExpandedTripIdRef.current;
+    if (pendingTripId && visibleVehicles.some((vehicle) => vehicle.tripId === pendingTripId)) {
+      pendingExpandedTripIdRef.current = null;
+      userCollapsedRef.current = false;
+      setExpandedVehicleTripId(pendingTripId);
+      return;
+    }
+
     setExpandedVehicleTripId((prev) =>
-      resolveExpandedVehicleTripId(vehicles, prev, {
+      resolveExpandedVehicleTripId(visibleVehicles, prev, {
         userCollapsed: userCollapsedRef.current,
       }),
     );
-  }, [vehicles]);
+  }, [visibleVehicles]);
 
   const handleToggleVehicleExpand = (tripId: string) => {
+    pendingExpandedTripIdRef.current = null;
     setExpandedVehicleTripId((prev) => {
       if (prev === tripId) {
         userCollapsedRef.current = true;
@@ -187,6 +210,12 @@ export function SimulatorDock({
       userCollapsedRef.current = false;
       return tripId;
     });
+  };
+
+  const handleSelectScheduledTripInDock = (vehicleCode: string, nextTripId: string) => {
+    pendingExpandedTripIdRef.current = nextTripId;
+    userCollapsedRef.current = false;
+    onSelectScheduledTrip(vehicleCode, nextTripId);
   };
 
   const dividerClass = isDark ? "border-glass-border" : "border-whisper-border";
@@ -293,19 +322,19 @@ export function SimulatorDock({
     >
       <GlassPanel
         dark={isDark}
-        className={`flex h-full flex-col overflow-hidden ${panelSurfaceClass}`}
+        className={`flex min-h-0 flex-1 flex-col overflow-hidden ${panelSurfaceClass}`}
       >
         {/* Single-row Expanded Studio Header */}
         <div
           className={`flex items-center justify-between gap-1.5 border-b px-2.5 py-1.5 ${dividerClass}`}
         >
-          <div className="flex min-w-0 items-center gap-1.5 pl-1">
+          <div className="flex min-w-0 items-center gap-1.5 pl-0.5 sm:pl-1">
             <SlidersHorizontal
               className="h-4 w-4 shrink-0 text-fpt-orange"
               strokeWidth={1.75}
               aria-hidden="true"
             />
-            <h2 className="truncate text-[14px] font-bold leading-5">
+            <h2 className="truncate text-[13px] font-bold leading-5 sm:text-[14px]">
               Studio Điều Độ
             </h2>
           </div>
@@ -325,7 +354,7 @@ export function SimulatorDock({
                 type="button"
                 aria-pressed={dataSourceMode === "MOCK"}
                 onClick={() => onModeChange("MOCK")}
-                className={`min-h-[44px] cursor-pointer rounded-lg px-2 text-[11px] font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-fpt-orange ${
+                className={`min-h-[44px] min-w-[44px] cursor-pointer rounded-lg px-2 text-[11px] font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-fpt-orange ${
                   dataSourceMode === "MOCK"
                     ? "bg-fpt-orange text-white"
                     : isDark
@@ -339,7 +368,7 @@ export function SimulatorDock({
                 type="button"
                 aria-pressed={dataSourceMode === "LIVE"}
                 onClick={() => onModeChange("LIVE")}
-                className={`min-h-[44px] cursor-pointer rounded-lg px-2 text-[11px] font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-fpt-orange ${
+                className={`min-h-[44px] min-w-[44px] cursor-pointer rounded-lg px-2 text-[11px] font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-fpt-orange ${
                   dataSourceMode === "LIVE"
                     ? "bg-status-live text-white"
                     : isDark
@@ -358,7 +387,7 @@ export function SimulatorDock({
               aria-label="Auto-Loop cuối tuyến"
               title="Auto-Loop cuối tuyến — tự quay vòng sau 10s dừng (khi còn xăng)"
               onClick={() => onAutoLoopChange(!autoLoop)}
-              className={`inline-flex min-h-[44px] cursor-pointer items-center gap-1 rounded-xl border px-2 text-[11px] font-semibold transition-colors active:translate-y-[1px] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fpt-orange ${
+              className={`inline-flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center gap-1 rounded-xl border px-1.5 text-[11px] font-semibold transition-colors active:translate-y-[1px] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fpt-orange sm:px-2 ${
                 autoLoop
                   ? isDark
                     ? "border-fpt-orange/45 bg-fpt-orange/20 text-[#fb923c]"
@@ -731,7 +760,7 @@ export function SimulatorDock({
                       onRefuelFull={onRefuelFull}
                       onFocusVehicle={onFocusVehicle}
                       onToggleFollow={onToggleFollow}
-                      onSelectScheduledTrip={onSelectScheduledTrip}
+                      onSelectScheduledTrip={handleSelectScheduledTripInDock}
                     />
                   ))}
                 </div>

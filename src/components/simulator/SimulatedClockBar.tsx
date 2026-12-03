@@ -207,7 +207,9 @@ export function SimulatedClockBar({
             className={`inline-flex min-h-[44px] cursor-pointer items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fpt-orange ${
               dataSourceMode === "LIVE"
                 ? pausedByAuthBreaker
-                  ? "border-[#dc2626]/35 bg-[#dc2626]/15 text-status-critical"
+                  ? dark
+                    ? "border-[#dc2626]/40 bg-[#dc2626]/20 text-[#fca5a5]"
+                    : "border-[#dc2626]/30 bg-[#dc2626]/12 text-[#b91c1c]"
                   : dark
                     ? "border-[#16a34a]/40 bg-[#16a34a]/20 text-[#4ade80]"
                     : "border-[#16a34a]/30 bg-[#16a34a]/12 text-[#15803d]"

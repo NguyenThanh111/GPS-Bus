@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { BusMarkerLayer } from "@/components/map/BusMarkerLayer";
 import { HotspotLayer } from "@/components/map/HotspotLayer";
 import {
@@ -47,6 +47,7 @@ export default function HomePage() {
   const [selectedTripId, setSelectedTripId] = useState<string | null>(null);
   const [selectedBusTripId, setSelectedBusTripId] = useState<string | null>(null);
   const [followedTripId, setFollowedTripId] = useState<string | null>(null);
+  const pendingSwitchedTripIdRef = useRef<string | null>(null);
   const [fitSelectedTrigger, setFitSelectedTrigger] = useState(0);
 
   const [selectedStop, setSelectedStop] = useState<CanonicalStop | null>(null);
@@ -74,13 +75,31 @@ export default function HomePage() {
     return Number.isFinite(parsed) ? parsed : 0;
   }, [sim.snapshot.simulatedTimeIso]);
 
+  // Clear pending trip switch guard whenever mode changes
+  useEffect(() => {
+    pendingSwitchedTripIdRef.current = null;
+  }, [sim.dataSourceMode]);
+
   // Clear stale bus selection / follow state when fleet changes (e.g. Mock <-> Live or trip switch)
   useEffect(() => {
     const activeIds = new Set(sim.snapshot.vehicles.map((v) => v.tripId));
-    if (selectedBusTripId && !activeIds.has(selectedBusTripId)) {
+    const pendingTripId = pendingSwitchedTripIdRef.current;
+    if (pendingTripId && activeIds.has(pendingTripId)) {
+      pendingSwitchedTripIdRef.current = null;
+    }
+
+    if (
+      selectedBusTripId &&
+      selectedBusTripId !== pendingSwitchedTripIdRef.current &&
+      !activeIds.has(selectedBusTripId)
+    ) {
       setSelectedBusTripId(null);
     }
-    if (followedTripId && !activeIds.has(followedTripId)) {
+    if (
+      followedTripId &&
+      followedTripId !== pendingSwitchedTripIdRef.current &&
+      !activeIds.has(followedTripId)
+    ) {
       setFollowedTripId(null);
     }
   }, [sim.snapshot.vehicles, selectedBusTripId, followedTripId]);
@@ -371,6 +390,7 @@ export default function HomePage() {
       const currentVehicle = sim.snapshot.vehicles.find(
         (v) => v.vehicleCode === vehicleCode,
       );
+      pendingSwitchedTripIdRef.current = nextTripId;
       selectVehicleTrip(vehicleCode, nextTripId);
       if (currentVehicle && selectedTripId === currentVehicle.tripId) {
         setSelectedTripId(nextTripId);
@@ -379,8 +399,11 @@ export default function HomePage() {
       if (currentVehicle && selectedBusTripId === currentVehicle.tripId) {
         setSelectedBusTripId(nextTripId);
       }
+      if (currentVehicle && followedTripId === currentVehicle.tripId) {
+        setFollowedTripId(nextTripId);
+      }
     },
-    [sim.snapshot.vehicles, selectVehicleTrip, selectedTripId, selectedBusTripId],
+    [sim.snapshot.vehicles, selectVehicleTrip, selectedTripId, selectedBusTripId, followedTripId],
   );
 
   return (

@@ -5,6 +5,7 @@ import {
   isVehicleRunning,
   resolveExpandedVehicleTripId,
   shouldAutoOpenApiConfig,
+  shouldSyncAccordionToSelectedTrip,
   summarizeTelemetryLogs,
 } from "@/lib/studioFilters";
 import type { TelemetryPingLogEntry } from "@/types/simulator";
@@ -120,6 +121,51 @@ describe("Studio filter & state helpers", () => {
       resolveExpandedVehicleTripId(fleet, "stale-trip-id", { userCollapsed: false }),
     ).toBe("td-1");
     expect(resolveExpandedVehicleTripId(fleet, "td-2")).toBe("td-2");
+  });
+
+  it("syncs accordion to selectedTripId only when selection changes and never re-opens on fleet ticks", () => {
+    // First time selectedTripId becomes td-2 -> sync
+    expect(
+      shouldSyncAccordionToSelectedTrip({
+        selectedTripId: "td-2",
+        lastSyncedSelectedTripId: null,
+        availableVehicles: fleet,
+      }),
+    ).toBe(true);
+
+    // Subsequent worker tick with same selectedTripId -> MUST NOT re-sync (prevents snap-back)
+    expect(
+      shouldSyncAccordionToSelectedTrip({
+        selectedTripId: "td-2",
+        lastSyncedSelectedTripId: "td-2",
+        availableVehicles: [...fleet],
+      }),
+    ).toBe(false);
+
+    // Selecting a different vehicle -> sync again
+    expect(
+      shouldSyncAccordionToSelectedTrip({
+        selectedTripId: "other-1",
+        lastSyncedSelectedTripId: "td-2",
+        availableVehicles: fleet,
+      }),
+    ).toBe(true);
+
+    // Null or missing tripId -> never sync
+    expect(
+      shouldSyncAccordionToSelectedTrip({
+        selectedTripId: null,
+        lastSyncedSelectedTripId: "td-2",
+        availableVehicles: fleet,
+      }),
+    ).toBe(false);
+    expect(
+      shouldSyncAccordionToSelectedTrip({
+        selectedTripId: "not-in-visible-list",
+        lastSyncedSelectedTripId: null,
+        availableVehicles: fleet,
+      }),
+    ).toBe(false);
   });
 
   it("summarizes real telemetry logs without inventing numbers on empty lists", () => {

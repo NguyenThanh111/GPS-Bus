@@ -18,7 +18,7 @@ const LIGHT_VARIANT_CLASSES: Record<ButtonVariant, string> = {
   ghost:
     "bg-transparent text-fpt-navy border border-transparent hover:bg-slate-100 disabled:opacity-50",
   danger:
-    "bg-[#dc2626]/10 text-[#dc2626] border border-[#dc2626]/25 hover:bg-[#dc2626]/18 disabled:opacity-50",
+    "bg-[#dc2626]/10 text-[#b91c1c] border border-[#dc2626]/25 hover:bg-[#dc2626]/18 disabled:opacity-50",
 };
 
 const DARK_VARIANT_CLASSES: Record<ButtonVariant, string> = {

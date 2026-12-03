@@ -109,9 +109,9 @@ export function TelemetryLogPanel({
   }`;
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
+    <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
       {/* Top Connection Bar */}
-      <div className={`space-y-2 border-b px-3.5 py-2.5 ${dividerClass}`}>
+      <div className={`shrink-0 space-y-2 border-b px-3.5 py-2.5 ${dividerClass}`}>
         <div
           role="group"
           aria-label="Chuyển đổi chế độ Mock và Live"
@@ -211,7 +211,7 @@ export function TelemetryLogPanel({
       {schedulerStatus.pausedByAuthBreaker ? (
         <div
           role="alert"
-          className={`border-b px-3.5 py-2.5 text-xs ${
+          className={`shrink-0 border-b px-3.5 py-2.5 text-xs ${
             dark
               ? "border-[#dc2626]/40 bg-[#dc2626]/16"
               : "border-[#dc2626]/25 bg-[#dc2626]/8"
@@ -249,7 +249,7 @@ export function TelemetryLogPanel({
       {dataSourceMode === "LIVE" && liveError && !schedulerStatus.pausedByAuthBreaker ? (
         <div
           role="alert"
-          className={`border-b px-3.5 py-2.5 text-xs leading-relaxed ${
+          className={`shrink-0 border-b px-3.5 py-2.5 text-xs leading-relaxed ${
             dark
               ? "border-[#dc2626]/35 bg-[#dc2626]/14"
               : "border-[#dc2626]/25 bg-[#dc2626]/8"
@@ -286,7 +286,7 @@ export function TelemetryLogPanel({
         <form
           id="gps-bus-api-config-drawer"
           onSubmit={handleSubmitCredentials}
-          className={`space-y-2.5 border-b px-3.5 py-3 ${dividerClass} ${
+          className={`shrink-0 space-y-2.5 border-b px-3.5 py-3 ${dividerClass} ${
             dark ? "bg-slate-900/40" : "bg-slate-50/80"
           }`}
         >
@@ -356,7 +356,7 @@ export function TelemetryLogPanel({
       ) : null}
 
       {/* Prominent Real-Time /ping Stream */}
-      <div className="flex min-h-0 flex-1 flex-col px-3.5 py-2.5">
+      <div className="flex min-h-[220px] flex-1 flex-col px-3.5 py-2.5">
         <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs">
           <div className="flex items-center gap-2">
             <span className="font-semibold">Nhật ký /ping</span>
@@ -412,52 +412,54 @@ export function TelemetryLogPanel({
               return (
                 <li
                   key={entry.id}
-                  className="flex items-center justify-between gap-2 py-2 font-mono text-[11px] tabular-nums"
+                  className="py-2 pr-1 font-mono text-[11px] tabular-nums"
                 >
-                  <div className="flex min-w-0 items-center gap-2">
-                    {entry.ok ? (
-                      <CheckCircle2
-                        className="h-3.5 w-3.5 shrink-0 text-status-live"
-                        strokeWidth={1.75}
-                        aria-hidden="true"
-                      />
-                    ) : (
-                      <AlertTriangle
-                        className="h-3.5 w-3.5 shrink-0 text-status-critical"
-                        strokeWidth={1.75}
-                        aria-hidden="true"
-                      />
-                    )}
-                    <span className={subtleTextClass}>{timeText}</span>
-                    <span className="truncate font-semibold">Xe {entry.vehicleCode}</span>
-                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
+                      {entry.ok ? (
+                        <CheckCircle2
+                          className="h-3.5 w-3.5 shrink-0 text-status-live"
+                          strokeWidth={1.75}
+                          aria-hidden="true"
+                        />
+                      ) : (
+                        <AlertTriangle
+                          className="h-3.5 w-3.5 shrink-0 text-status-critical"
+                          strokeWidth={1.75}
+                          aria-hidden="true"
+                        />
+                      )}
+                      <span className={`shrink-0 ${subtleTextClass}`}>{timeText}</span>
+                      <span className="shrink-0 font-semibold">Xe {entry.vehicleCode}</span>
+                    </div>
 
-                  <div className="flex shrink-0 items-center gap-1.5">
-                    {entry.error ? (
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <Badge variant={statusVariant} dark={dark} className="px-2 py-0 text-[10px]">
+                        {entry.httpStatus !== null ? `HTTP ${entry.httpStatus}` : "TIMEOUT"}
+                      </Badge>
                       <span
-                        className={`max-w-28 truncate font-sans text-[11px] ${
-                          dark ? "text-[#f87171]" : "text-[#b91c1c]"
+                        className={`w-12 text-right ${
+                          isSlow
+                            ? dark
+                              ? "font-semibold text-[#fbbf24]"
+                              : "font-semibold text-[#b45309]"
+                            : mutedTextClass
                         }`}
-                        title={entry.error}
                       >
-                        {entry.error}
+                        {Math.round(entry.latencyMs)} ms
                       </span>
-                    ) : null}
-                    <Badge variant={statusVariant} dark={dark} className="px-2 py-0 text-[10px]">
-                      {entry.httpStatus !== null ? `HTTP ${entry.httpStatus}` : "TIMEOUT"}
-                    </Badge>
-                    <span
-                      className={`w-14 text-right ${
-                        isSlow
-                          ? dark
-                            ? "font-semibold text-[#fbbf24]"
-                            : "font-semibold text-[#b45309]"
-                          : mutedTextClass
-                      }`}
-                    >
-                      {Math.round(entry.latencyMs)} ms
-                    </span>
+                    </div>
                   </div>
+                  {entry.error ? (
+                    <p
+                      className={`mt-0.5 truncate pl-5 font-sans text-[11px] ${
+                        dark ? "text-[#f87171]" : "text-[#b91c1c]"
+                      }`}
+                      title={entry.error}
+                    >
+                      {entry.error}
+                    </p>
+                  ) : null}
                 </li>
               );
             })}
