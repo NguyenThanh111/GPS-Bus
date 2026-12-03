@@ -87,8 +87,8 @@ describe("Thu Duc canonical data & OSRM resolver", () => {
     }
   });
 
-  it("serves all 29 pre-baked Thu Duc & F-BUS routes synchronously with zero network calls", async () => {
-    expect(PREBAKED_ROUTE_KEYS).toHaveLength(29);
+  it("serves all 31 pre-baked Thu Duc & F-BUS routes synchronously with zero network calls", async () => {
+    expect(PREBAKED_ROUTE_KEYS).toHaveLength(31);
     expect(getPrebakedRouteKeys().sort()).toEqual([...PREBAKED_ROUTE_KEYS].sort());
 
     const fetchSpy = vi.fn();

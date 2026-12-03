@@ -91,7 +91,7 @@ export const FLEET_POLL_INTERVAL_MS = 2000;
 export const BROADCAST_FRESHNESS_WINDOW_MS = 1500;
 export const ACTIVE_PUSH_INTERVAL_MS = 2000;
 export const IDLE_HEARTBEAT_INTERVAL_MS = 45000;
-export const FLEET_REQUEST_TIMEOUT_MS = 4000;
+export const FLEET_REQUEST_TIMEOUT_MS = 8000;
 
 export type FleetSyncRole = "reader" | "writer";
 export type FleetSyncTransport = "idle" | "broadcast" | "http";

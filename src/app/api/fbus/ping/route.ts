@@ -4,7 +4,7 @@ import {
   validateTelemetryPingPayload,
 } from "@/lib/fbusNormalizer";
 
-const PING_TIMEOUT_MS = 3000;
+const PING_TIMEOUT_MS = 6000;
 const NO_STORE_HEADERS = { "Cache-Control": "no-store" } as const;
 
 function isTimeoutError(error: unknown): boolean {
@@ -141,7 +141,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
           ok: false,
           upstreamStatus: null,
           latencyMs,
-          error: "Hết thời gian chờ (3s) khi bắn telemetry /ping.",
+          error: "Hết thời gian chờ (6s) khi bắn telemetry /ping.",
         },
         { status: 504, headers: NO_STORE_HEADERS },
       );
