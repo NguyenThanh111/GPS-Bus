@@ -21,8 +21,18 @@ export const MAP_STYLES: Readonly<Record<MapTheme, string>> = {
   dark: "https://tiles.openfreemap.org/styles/dark",
 };
 
-export const THUDUC_MAP_CENTER: readonly [number, number] = [106.8035, 10.8555];
+export const THUDUC_MAP_CENTER: readonly [number, number] = [106.7985, 10.848];
 export const DEFAULT_MAP_ZOOM = 12.6;
+// Strict HCMC / Thu Duc service bounds (~22km around FPTU Campus) covering all F-BUS corridors
+export const FBUS_SERVICE_MAX_BOUNDS: readonly [
+  readonly [number, number],
+  readonly [number, number],
+] = [
+  [106.62, 10.70],
+  [106.92, 10.95],
+];
+export const FBUS_MIN_ZOOM = 11.5;
+export const FBUS_MAX_ZOOM = 18.5;
 
 let maplibreWorkerConfigured = false;
 
@@ -140,6 +150,12 @@ export function MapCanvas({
       style: MAP_STYLES[appliedThemeRef.current],
       center: [initialCenter[0], initialCenter[1]],
       zoom: initialZoom,
+      minZoom: FBUS_MIN_ZOOM,
+      maxZoom: FBUS_MAX_ZOOM,
+      maxBounds: [
+        [FBUS_SERVICE_MAX_BOUNDS[0][0], FBUS_SERVICE_MAX_BOUNDS[0][1]],
+        [FBUS_SERVICE_MAX_BOUNDS[1][0], FBUS_SERVICE_MAX_BOUNDS[1][1]],
+      ],
       pitch: initialPitch,
       bearing: initialBearing,
       maxPitch: 72,
