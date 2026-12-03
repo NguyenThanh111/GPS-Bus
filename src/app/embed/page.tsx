@@ -32,6 +32,7 @@ import { buildRouteKey } from "@/data/thuduc-stops";
 import { useFleetEmbedSync } from "@/hooks/useFleetEmbedSync";
 import {
   EMBED_POSTMESSAGE_SOURCE,
+  EMBED_ROUTE_SELECTED_TYPE,
   EMBED_STOP_SELECTED_TYPE,
   isAllowedParentOrigin,
   parseEmbedRouteSyncMessage,
@@ -350,6 +351,38 @@ function EmbedContent() {
     return Array.from(byKey.values());
   }, [visibleRoutes, primaryTripId, routeGeometriesByTripId]);
 
+  const emitRouteSelectedToParent = useCallback(
+    (tripId: string) => {
+      if (typeof window === "undefined" || window.parent === window) return;
+      const route = visibleRoutes.find((r) => r.tripId === tripId);
+      const vehicle = filteredVehicles.find((v) => v.tripId === tripId);
+      if (!route || route.stops.length < 2) return;
+      const firstStop = route.stops[0];
+      const lastStop = route.stops[route.stops.length - 1];
+      try {
+        window.parent.postMessage(
+          {
+            source: EMBED_POSTMESSAGE_SOURCE,
+            type: EMBED_ROUTE_SELECTED_TYPE,
+            tripId: route.tripId,
+            routeCode: route.routeCode,
+            vehicleCode: vehicle?.vehicleCode ?? "",
+            originName: firstStop.name,
+            originLat: firstStop.lat,
+            originLng: firstStop.lng,
+            destName: lastStop.name,
+            destLat: lastStop.lat,
+            destLng: lastStop.lng,
+          },
+          "*",
+        );
+      } catch {
+        // Ignore postMessage restriction errors
+      }
+    },
+    [visibleRoutes, filteredVehicles],
+  );
+
   const handleSelectVehicleOnMap = useCallback(
     (tripId: string | null) => {
       if (!tripId) return;
@@ -357,8 +390,20 @@ function EmbedContent() {
       if (idx >= 0) {
         setActiveIndex(idx);
       }
+      emitRouteSelectedToParent(tripId);
     },
-    [filteredVehicles],
+    [filteredVehicles, emitRouteSelectedToParent],
+  );
+
+  const handleSelectRouteOnMap = useCallback(
+    (tripId: string) => {
+      const idx = filteredVehicles.findIndex((v) => v.tripId === tripId);
+      if (idx >= 0) {
+        setActiveIndex(idx);
+      }
+      emitRouteSelectedToParent(tripId);
+    },
+    [filteredVehicles, emitRouteSelectedToParent],
   );
 
   const handleShowAllFleet = useCallback(() => {
@@ -414,22 +459,41 @@ function EmbedContent() {
     });
   }, [followEnabled, primaryVehicle]);
 
-  const handleSelectStopOnEmbed = useCallback((locationId: string, name: string) => {
-    if (typeof window === "undefined" || window.parent === window) return;
-    try {
-      window.parent.postMessage(
-        {
-          source: EMBED_POSTMESSAGE_SOURCE,
-          type: EMBED_STOP_SELECTED_TYPE,
-          locationId,
-          name,
-        },
-        "*",
-      );
-    } catch {
-      // Ignore postMessage restriction errors
+  const handleSelectStopOnEmbed = useCallback(
+    (locationId: string, name: string, lat: number, lng: number) => {
+      if (typeof window === "undefined" || window.parent === window) return;
+      try {
+        window.parent.postMessage(
+          {
+            source: EMBED_POSTMESSAGE_SOURCE,
+            type: EMBED_STOP_SELECTED_TYPE,
+            locationId,
+            name,
+            lat,
+            lng,
+          },
+          "*",
+        );
+      } catch {
+        // Ignore postMessage restriction errors
+      }
+    },
+    [],
+  );
+
+  // When parent syncs a Dijkstra option carrying focusTripId / focusVehicleCode, select that bus smoothly without reloading iframe
+  useEffect(() => {
+    const fTripId = syncedRoute?.focusTripId;
+    const fVeh = syncedRoute?.focusVehicleCode?.toLowerCase();
+    if (!fTripId && !fVeh) return;
+    let idx = fTripId ? filteredVehicles.findIndex((v) => v.tripId === fTripId) : -1;
+    if (idx < 0 && fVeh) {
+      idx = filteredVehicles.findIndex((v) => v.vehicleCode.trim().toLowerCase() === fVeh);
     }
-  }, []);
+    if (idx >= 0) {
+      setActiveIndex(idx);
+    }
+  }, [syncedRoute?.focusTripId, syncedRoute?.focusVehicleCode, filteredVehicles]);
 
   const effectiveBoardStop = syncedRoute?.boardingStopOrder ?? boardStopParam;
   const effectiveAlightStop = syncedRoute?.alightingStopOrder ?? alightStopParam;
@@ -477,6 +541,7 @@ function EmbedContent() {
           isRushHour={snapshot?.isRushHour ?? false}
           paddingLayout={EMBED_FIT_PADDING}
           disableAutoFit={followEnabled || Boolean(syncedRoute && syncedRoute.legs.length > 0)}
+          onSelectRoute={handleSelectRouteOnMap}
         />
 
         <EmbedRouteOverlayLayer
@@ -490,7 +555,9 @@ function EmbedContent() {
 
         <StopLayer
           stops={mapStops}
-          onSelectStop={(stop) => handleSelectStopOnEmbed(stop.locationId, stop.name)}
+          onSelectStop={(stop) =>
+            handleSelectStopOnEmbed(stop.locationId, stop.name, stop.lat, stop.lng)
+          }
         />
 
         <Bus3DLayer

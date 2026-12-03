@@ -3,6 +3,7 @@ import type { VehicleSimState } from "@/types/telemetry";
 export const EMBED_POSTMESSAGE_SOURCE = "gps-bus-embed" as const;
 export const EMBED_POSTMESSAGE_TYPE = "GPS_BUS_TELEMETRY_UPDATE" as const;
 export const EMBED_STOP_SELECTED_TYPE = "GPS_BUS_STOP_SELECTED" as const;
+export const EMBED_ROUTE_SELECTED_TYPE = "GPS_BUS_ROUTE_SELECTED" as const;
 export const EMBED_ROUTE_SYNC_SOURCE = "fbus-parent" as const;
 export const EMBED_ROUTE_SYNC_TYPE = "FBUS_ROUTE_SYNC" as const;
 export const EMBED_POSTMESSAGE_INTERVAL_MS = 2000;
@@ -41,6 +42,8 @@ export interface EmbedRouteSyncPayload {
   boardingStopOrder?: number | null;
   alightingStopOrder?: number | null;
   ticketStatus?: string | null;
+  focusTripId?: string | null;
+  focusVehicleCode?: string | null;
 }
 
 export interface EmbedStopSelectedMessage {
@@ -48,6 +51,22 @@ export interface EmbedStopSelectedMessage {
   type: typeof EMBED_STOP_SELECTED_TYPE;
   locationId: string;
   name: string;
+  lat: number;
+  lng: number;
+}
+
+export interface EmbedRouteSelectedMessage {
+  source: typeof EMBED_POSTMESSAGE_SOURCE;
+  type: typeof EMBED_ROUTE_SELECTED_TYPE;
+  tripId: string;
+  routeCode: string;
+  vehicleCode: string;
+  originName: string;
+  originLat: number;
+  originLng: number;
+  destName: string;
+  destLat: number;
+  destLng: number;
 }
 
 export interface EmbedFilterCriteria {
@@ -240,5 +259,10 @@ export function parseEmbedRouteSyncMessage(raw: unknown): EmbedRouteSyncPayload 
         ? obj.alightingStopOrder
         : null,
     ticketStatus: typeof obj.ticketStatus === "string" ? obj.ticketStatus : null,
+    focusTripId: typeof obj.focusTripId === "string" && obj.focusTripId.trim() ? obj.focusTripId.trim() : null,
+    focusVehicleCode:
+      typeof obj.focusVehicleCode === "string" && obj.focusVehicleCode.trim()
+        ? obj.focusVehicleCode.trim()
+        : null,
   };
 }

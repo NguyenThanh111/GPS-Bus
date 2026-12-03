@@ -158,7 +158,7 @@ export interface EmbedRouteOverlayLayerProps {
   boardStopOrder: number | null;
   alightStopOrder: number | null;
   followEnabled: boolean;
-  onSelectStop?: (locationId: string, name: string) => void;
+  onSelectStop?: (locationId: string, name: string, lat: number, lng: number) => void;
 }
 
 export function EmbedRouteOverlayLayer({
@@ -265,7 +265,7 @@ export function EmbedRouteOverlayLayer({
           const dotEl = createSyncedStopDotEl(color, onActive, `${stop.name} · Bấm để chọn trạm lên`);
           dotEl.addEventListener("click", (ev) => {
             ev.stopPropagation();
-            onSelectStopRef.current?.(stop.locationId, stop.name);
+            onSelectStopRef.current?.(stop.locationId, stop.name, stop.lat, stop.lng);
           });
           markersRef.current.push(
             new maplibregl.Marker({ element: dotEl, anchor: "center" })
