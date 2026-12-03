@@ -2,7 +2,6 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { BusMarkerLayer } from "@/components/map/BusMarkerLayer";
-import { HotspotLayer } from "@/components/map/HotspotLayer";
 import {
   MapCanvas,
   type MapPaddingLayout,
@@ -414,8 +413,6 @@ export default function HomePage() {
         controlPosition="top-right"
         onBackgroundClick={handleBackgroundClick}
       >
-        <HotspotLayer isRushHour={sim.snapshot.isRushHour} />
-
         <RoutePolylineLayer
           routes={mapRoutes}
           selectedTripId={selectedTripId}
