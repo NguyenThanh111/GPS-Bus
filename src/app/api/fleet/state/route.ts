@@ -8,9 +8,12 @@ import {
 
 const NO_STORE_HEADERS = { "Cache-Control": "no-store" } as const;
 
-export async function GET(): Promise<NextResponse> {
+export async function GET(request: NextRequest): Promise<NextResponse> {
+  const preferLive =
+    request?.nextUrl?.searchParams?.get("source")?.trim().toLowerCase() === "live";
   const result = await readFleetSnapshot();
-  if (result.snapshot) {
+
+  if (result.snapshot && (!preferLive || result.snapshot.dataSourceMode === "LIVE")) {
     return NextResponse.json(
       {
         snapshot: result.snapshot,
@@ -23,12 +26,24 @@ export async function GET(): Promise<NextResponse> {
   }
 
   // Fallback directly to F-BUS Backend so `/embed` always renders real F-BUS routes & live telemetry
-  // even when Simulator Studio is closed or Upstash Redis is not configured on Vercel.
+  // even when Simulator Studio is closed, running in MOCK mode, or Upstash Redis is not configured.
   const fbusFallback = await fetchFbusLiveFallbackSnapshot();
+  if (fbusFallback) {
+    return NextResponse.json(
+      {
+        snapshot: fbusFallback,
+        storage: "fbus-live",
+        degraded: result.degraded,
+        fetchedAtIso: new Date().toISOString(),
+      },
+      { status: 200, headers: NO_STORE_HEADERS },
+    );
+  }
+
   return NextResponse.json(
     {
-      snapshot: fbusFallback,
-      storage: fbusFallback ? "fbus-live" : result.storage,
+      snapshot: preferLive ? null : result.snapshot,
+      storage: result.storage,
       degraded: result.degraded,
       fetchedAtIso: new Date().toISOString(),
     },

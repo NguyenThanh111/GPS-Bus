@@ -37,6 +37,10 @@ export interface EmbedHudCardProps {
   isRushHour?: boolean;
   theme?: MapTheme;
   isWaiting?: boolean;
+  ticketStatus?: string | null;
+  routeBadgeLabel?: string | null;
+  alightingStopName?: string | null;
+  stopsRemainingToAlight?: number | null;
   filterMismatch?: {
     tripId: string | null;
     vehicleCode: string | null;
@@ -85,6 +89,10 @@ export function EmbedHudCard({
   isRushHour = false,
   theme = "light",
   isWaiting = false,
+  ticketStatus = null,
+  routeBadgeLabel = null,
+  alightingStopName = null,
+  stopsRemainingToAlight = null,
   filterMismatch = null,
   onShowAllFleet,
   onRefresh,
@@ -242,6 +250,20 @@ export function EmbedHudCard({
             ) : null}
             {statusMeta.label}
           </Badge>
+          {ticketStatus === "BOARDED" ? (
+            <Badge variant="live" dark={dark}>
+              Đã lên xe
+            </Badge>
+          ) : ticketStatus === "CONFIRMED" ? (
+            <Badge variant="neutral" dark={dark}>
+              Đã đặt chỗ
+            </Badge>
+          ) : null}
+          {routeBadgeLabel ? (
+            <Badge variant="orange" dark={dark}>
+              {routeBadgeLabel}
+            </Badge>
+          ) : null}
           {isRushHour ? (
             <Badge variant="critical" dark={dark}>
               Cao điểm
@@ -316,6 +338,33 @@ export function EmbedHudCard({
             {formatEtaVi(vehicle.etaToNextStopSec)}
           </span>
         </div>
+
+        {alightingStopName ? (
+          <div
+            className={`mt-2 flex items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-[11px] ${
+              stopsRemainingToAlight !== null && stopsRemainingToAlight <= 1
+                ? dark
+                  ? "border-[#f37021]/50 bg-[#f37021]/20 text-[#fdba74]"
+                  : "border-[#f37021]/40 bg-[#f37021]/10 text-[#c2410c]"
+                : dark
+                  ? "border-glass-border bg-slate-800/60 text-slate-200"
+                  : "border-whisper-border bg-slate-50 text-slate-700"
+            }`}
+          >
+            <span className="truncate font-semibold" title={alightingStopName}>
+              Xuống: {alightingStopName}
+            </span>
+            {stopsRemainingToAlight !== null ? (
+              <span className="shrink-0 font-mono font-bold tabular-nums">
+                {stopsRemainingToAlight <= 0
+                  ? "Đã tới trạm"
+                  : stopsRemainingToAlight === 1
+                    ? "Sắp tới (1 trạm)"
+                    : `Còn ${stopsRemainingToAlight} trạm`}
+              </span>
+            ) : null}
+          </div>
+        ) : null}
 
         {/* Multi-vehicle pager when showing full fleet */}
         {totalVisibleVehicles > 1 && onPrevVehicle && onNextVehicle ? (

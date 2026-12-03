@@ -8,6 +8,7 @@ import {
   EmbedHudCard,
   filterEmbedVehicles,
 } from "@/components/embed/EmbedHudCard";
+import { EmbedRouteOverlayLayer } from "@/components/embed/EmbedRouteOverlayLayer";
 import { PostMessageBridge } from "@/components/embed/PostMessageBridge";
 import { Buildings3DLayer } from "@/components/map/Buildings3DLayer";
 import { Bus3DLayer } from "@/components/map/Bus3DLayer";
@@ -29,6 +30,13 @@ import { GlassPanel } from "@/components/ui/GlassPanel";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { buildRouteKey } from "@/data/thuduc-stops";
 import { useFleetEmbedSync } from "@/hooks/useFleetEmbedSync";
+import {
+  EMBED_POSTMESSAGE_SOURCE,
+  EMBED_STOP_SELECTED_TYPE,
+  isAllowedParentOrigin,
+  parseEmbedRouteSyncMessage,
+  type EmbedRouteSyncPayload,
+} from "@/lib/embedProtocol";
 import {
   buildFallbackRouteGeometry,
   getCachedRouteGeometry,
@@ -86,11 +94,21 @@ function EmbedLoadingSkeleton() {
   );
 }
 
+function parsePositiveIntParam(raw: string | null): number | null {
+  if (!raw) return null;
+  const parsed = Number.parseInt(raw.trim(), 10);
+  return Number.isInteger(parsed) && parsed >= 1 ? parsed : null;
+}
+
 function EmbedContent() {
   const searchParams = useSearchParams();
 
   const tripIdParam = searchParams.get("tripId")?.trim() || null;
   const vehicleCodeParam = searchParams.get("vehicleCode")?.trim() || null;
+  const preferLive = searchParams.get("source")?.trim().toLowerCase() === "live";
+  const boardStopParam = parsePositiveIntParam(searchParams.get("boardStop"));
+  const alightStopParam = parsePositiveIntParam(searchParams.get("alightStop"));
+  const ticketStatusParam = searchParams.get("ticketStatus")?.trim().toUpperCase() || null;
   const theme = parseThemeParam(searchParams.get("theme"));
   const initialViewMode = parseViewModeParam(searchParams.get("view"));
   const dark = theme === "dark";
@@ -101,6 +119,7 @@ function EmbedContent() {
   const [ignoreFilter, setIgnoreFilter] = useState(false);
   const [followEnabled, setFollowEnabled] = useState(initialFollow);
   const [activeIndex, setActiveIndex] = useState(0);
+  const [syncedRoute, setSyncedRoute] = useState<EmbedRouteSyncPayload | null>(null);
   const [dynamicGeometries, setDynamicGeometries] = useState<
     Readonly<Record<string, RouteGeometry>>
   >({});
@@ -128,10 +147,30 @@ function EmbedContent() {
     setActiveIndex(0);
   }, [tripIdParam, vehicleCodeParam, initialFollow, initialViewMode]);
 
-  const { snapshot, pollNow } = useFleetEmbedSync({
+  // Listen for F-BUS parent route sync (Dijkstra Nhanh nhất / Rẻ nhất + passenger segment)
+  useEffect(() => {
+    const handleMessage = (event: MessageEvent<unknown>) => {
+      if (event.origin !== window.location.origin && !isAllowedParentOrigin(event.origin)) {
+        return;
+      }
+      const parsed = parseEmbedRouteSyncMessage(event.data);
+      if (!parsed) return;
+      setSyncedRoute(parsed.legs.length > 0 ? parsed : null);
+    };
+
+    window.addEventListener("message", handleMessage);
+    return () => window.removeEventListener("message", handleMessage);
+  }, []);
+
+  const { snapshot: rawSnapshot, pollNow } = useFleetEmbedSync({
     role: "reader",
+    endpoint: preferLive ? "/api/fleet/state?source=live" : "/api/fleet/state",
     pollIntervalMs: 2000,
   });
+
+  // When parent explicitly requests LIVE F-BUS data, ignore same-browser MOCK BroadcastChannel ticks
+  const snapshot =
+    preferLive && rawSnapshot?.dataSourceMode === "MOCK" ? null : rawSnapshot;
 
   // Resolve unseen route geometries asynchronously without cancelling in-flight fetches on every 400ms/2s snapshot tick
   useEffect(() => {
@@ -375,6 +414,50 @@ function EmbedContent() {
     });
   }, [followEnabled, primaryVehicle]);
 
+  const handleSelectStopOnEmbed = useCallback((locationId: string, name: string) => {
+    if (typeof window === "undefined" || window.parent === window) return;
+    try {
+      window.parent.postMessage(
+        {
+          source: EMBED_POSTMESSAGE_SOURCE,
+          type: EMBED_STOP_SELECTED_TYPE,
+          locationId,
+          name,
+        },
+        "*",
+      );
+    } catch {
+      // Ignore postMessage restriction errors
+    }
+  }, []);
+
+  const effectiveBoardStop = syncedRoute?.boardingStopOrder ?? boardStopParam;
+  const effectiveAlightStop = syncedRoute?.alightingStopOrder ?? alightStopParam;
+  const effectiveTicketStatus = syncedRoute?.ticketStatus ?? ticketStatusParam;
+
+  const primaryRouteForOverlay = useMemo(
+    () => (primaryTripId ? visibleRoutes.find((r) => r.tripId === primaryTripId) ?? null : null),
+    [primaryTripId, visibleRoutes],
+  );
+
+  const alightingStopName = useMemo(() => {
+    if (syncedRoute && syncedRoute.legs.length > 0) {
+      return syncedRoute.legs[syncedRoute.legs.length - 1]?.toName || null;
+    }
+    if (primaryRouteForOverlay && effectiveAlightStop != null) {
+      return (
+        primaryRouteForOverlay.stops.find((s) => s.stopOrder === effectiveAlightStop)?.name ??
+        null
+      );
+    }
+    return null;
+  }, [syncedRoute, primaryRouteForOverlay, effectiveAlightStop]);
+
+  const stopsRemainingToAlight = useMemo(() => {
+    if (!primaryVehicle || effectiveAlightStop == null) return null;
+    return effectiveAlightStop - primaryVehicle.currentStopOrder;
+  }, [primaryVehicle, effectiveAlightStop]);
+
   return (
     <main className="relative h-[100dvh] w-full overflow-hidden">
       <MapCanvas
@@ -393,10 +476,22 @@ function EmbedContent() {
           vehicles={filteredVehicles}
           isRushHour={snapshot?.isRushHour ?? false}
           paddingLayout={EMBED_FIT_PADDING}
-          disableAutoFit={followEnabled}
+          disableAutoFit={followEnabled || Boolean(syncedRoute && syncedRoute.legs.length > 0)}
         />
 
-        <StopLayer stops={mapStops} />
+        <EmbedRouteOverlayLayer
+          syncedRoute={syncedRoute}
+          primaryRoute={primaryRouteForOverlay}
+          boardStopOrder={effectiveBoardStop}
+          alightStopOrder={effectiveAlightStop}
+          followEnabled={followEnabled}
+          onSelectStop={handleSelectStopOnEmbed}
+        />
+
+        <StopLayer
+          stops={mapStops}
+          onSelectStop={(stop) => handleSelectStopOnEmbed(stop.locationId, stop.name)}
+        />
 
         <Bus3DLayer
           enabled={is3D}
@@ -425,10 +520,14 @@ function EmbedContent() {
         vehicle={primaryVehicle}
         totalVisibleVehicles={filteredVehicles.length}
         activeVehicleIndex={safeIndex}
-        dataSourceMode={snapshot?.dataSourceMode ?? "MOCK"}
+        dataSourceMode={snapshot?.dataSourceMode ?? (preferLive ? "LIVE" : "MOCK")}
         isRushHour={snapshot?.isRushHour ?? false}
         theme={theme}
         isWaiting={snapshot === null}
+        ticketStatus={effectiveTicketStatus}
+        routeBadgeLabel={syncedRoute?.badge ?? syncedRoute?.optionLabel ?? null}
+        alightingStopName={alightingStopName}
+        stopsRemainingToAlight={stopsRemainingToAlight}
         filterMismatch={filterMismatch}
         onShowAllFleet={handleShowAllFleet}
         onRefresh={() => void pollNow()}

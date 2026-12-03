@@ -270,7 +270,9 @@ describe("fleetStore, /api/fleet/state & useFleetEmbedSync", () => {
     expect(okRes.headers.get("Cache-Control")).toBe("no-store");
 
     // GET returns stored snapshot with Cache-Control: no-store
-    const getRes = await getFleetStateRoute();
+    const getRes = await getFleetStateRoute(
+      new NextRequest("http://localhost:3001/api/fleet/state"),
+    );
     expect(getRes.status).toBe(200);
     expect(getRes.headers.get("Cache-Control")).toBe("no-store");
     const getBody = await getRes.json();
