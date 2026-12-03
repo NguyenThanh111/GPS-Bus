@@ -17,7 +17,7 @@ export interface StoredFleetRecord {
   leaseUpdatedAtMs: number;
 }
 
-export type FleetStorageBackend = "redis" | "memory";
+export type FleetStorageBackend = "redis" | "memory" | "fbus-live";
 
 export interface ReadFleetSnapshotResult {
   snapshot: FleetSnapshot | null;
@@ -31,6 +31,7 @@ export type WriteFleetSnapshotResult =
       status: 200;
       storage: FleetStorageBackend;
       degraded: boolean;
+      persisted?: boolean;
       snapshot: FleetSnapshot;
     }
   | {
@@ -46,6 +47,7 @@ export interface FleetStoreOptions {
   redisClient?: FleetRedisClient | null;
   timeoutMs?: number;
   nowMs?: number;
+  nodeEnv?: string;
 }
 
 export interface WriteFleetOptions extends FleetStoreOptions {
@@ -222,10 +224,16 @@ export function clearMemoryFleetSnapshot(): void {
   globalThis.__gpsBusFleetSnapshot = undefined;
 }
 
+function isMemoryStorageAllowed(nodeEnv?: string): boolean {
+  const env = (nodeEnv ?? process.env.NODE_ENV ?? "development").trim().toLowerCase();
+  return env !== "production";
+}
+
 async function readCurrentRecord(
   redis: FleetRedisClient | null,
   timeoutMs: number,
   nowMs: number,
+  allowMemory: boolean,
 ): Promise<{
   record: StoredFleetRecord | null;
   storage: FleetStorageBackend;
@@ -239,18 +247,36 @@ async function readCurrentRecord(
       );
       const parsed = parseStoredRecord(raw);
       if (parsed && !isRecordExpired(parsed, nowMs)) {
-        globalThis.__gpsBusFleetSnapshot = parsed;
+        if (allowMemory) {
+          globalThis.__gpsBusFleetSnapshot = parsed;
+        }
         return { record: parsed, storage: "redis", degraded: false };
       }
       return { record: null, storage: "redis", degraded: false };
     } catch {
-      // Automatic fallback to RAM on bad token, quota exceeded, timeout, or network outage
+      if (!allowMemory) {
+        return {
+          record: null,
+          storage: "fbus-live",
+          degraded: true,
+        };
+      }
+      // Local dev fallback to RAM on bad token, quota exceeded, timeout, or network outage
       return {
         record: readMemoryRecord(nowMs),
         storage: "memory",
         degraded: true,
       };
     }
+  }
+
+  if (!allowMemory) {
+    // Production without Upstash Redis: never use per-Lambda RAM; callers read shared F-BUS DB state
+    return {
+      record: null,
+      storage: "fbus-live",
+      degraded: false,
+    };
   }
 
   return {
@@ -265,10 +291,16 @@ export async function readFleetSnapshot(
 ): Promise<ReadFleetSnapshotResult> {
   const nowMs = options.nowMs ?? Date.now();
   const timeoutMs = options.timeoutMs ?? UPSTASH_TIMEOUT_MS;
+  const allowMemory = isMemoryStorageAllowed(options.nodeEnv);
   const redis =
     options.redisClient !== undefined ? options.redisClient : getDefaultRedisClient();
 
-  const { record, storage, degraded } = await readCurrentRecord(redis, timeoutMs, nowMs);
+  const { record, storage, degraded } = await readCurrentRecord(
+    redis,
+    timeoutMs,
+    nowMs,
+    allowMemory,
+  );
   return {
     snapshot: record?.snapshot ?? null,
     storage,
@@ -284,12 +316,32 @@ export async function writeFleetSnapshot(
   const nowMs = options.nowMs ?? Date.now();
   const timeoutMs = options.timeoutMs ?? UPSTASH_TIMEOUT_MS;
   const forceTakeover = options.forceTakeover === true;
+  const allowMemory = isMemoryStorageAllowed(options.nodeEnv);
   const redis =
     options.redisClient !== undefined ? options.redisClient : getDefaultRedisClient();
 
-  const current = await readCurrentRecord(redis, timeoutMs, nowMs);
-  const existing = current.record;
   const incomingWriterId = snapshot.writerId?.trim() || null;
+  const stampedSnapshot: FleetSnapshot = {
+    ...snapshot,
+    ...(incomingWriterId ? { writerId: incomingWriterId } : {}),
+    updatedAtIso: new Date(nowMs).toISOString(),
+  };
+
+  if (!redis && !allowMemory) {
+    // Production without Upstash Redis: never persist to ephemeral Lambda RAM
+    // (live telemetry is persisted to shared F-BUS PostgreSQL via /api/fbus/ping)
+    return {
+      ok: true,
+      status: 200,
+      storage: "fbus-live",
+      degraded: false,
+      persisted: false,
+      snapshot: stampedSnapshot,
+    };
+  }
+
+  const current = await readCurrentRecord(redis, timeoutMs, nowMs, allowMemory);
+  const existing = current.record;
 
   if (existing && !forceTakeover) {
     const leaseAgeMs = Math.max(0, nowMs - existing.leaseUpdatedAtMs);
@@ -311,20 +363,16 @@ export async function writeFleetSnapshot(
     }
   }
 
-  const stampedSnapshot: FleetSnapshot = {
-    ...snapshot,
-    ...(incomingWriterId ? { writerId: incomingWriterId } : {}),
-    updatedAtIso: new Date(nowMs).toISOString(),
-  };
-
   const nextRecord: StoredFleetRecord = {
     snapshot: stampedSnapshot,
     writerId: incomingWriterId,
     leaseUpdatedAtMs: nowMs,
   };
 
-  // Always update in-process RAM mirror so local fallback stays fresh
-  globalThis.__gpsBusFleetSnapshot = nextRecord;
+  if (allowMemory) {
+    // Update in-process RAM mirror in non-production environments only
+    globalThis.__gpsBusFleetSnapshot = nextRecord;
+  }
 
   if (redis) {
     // If the preceding read in this same request already degraded (timeout/auth/quota), avoid doubling latency
@@ -332,8 +380,9 @@ export async function writeFleetSnapshot(
       return {
         ok: true,
         status: 200,
-        storage: "memory",
+        storage: allowMemory ? "memory" : "fbus-live",
         degraded: true,
+        persisted: allowMemory,
         snapshot: stampedSnapshot,
       };
     }
@@ -348,14 +397,16 @@ export async function writeFleetSnapshot(
         status: 200,
         storage: "redis",
         degraded: false,
+        persisted: true,
         snapshot: stampedSnapshot,
       };
     } catch {
       return {
         ok: true,
         status: 200,
-        storage: "memory",
+        storage: allowMemory ? "memory" : "fbus-live",
         degraded: true,
+        persisted: allowMemory,
         snapshot: stampedSnapshot,
       };
     }
@@ -366,6 +417,7 @@ export async function writeFleetSnapshot(
     status: 200,
     storage: "memory",
     degraded: false,
+    persisted: true,
     snapshot: stampedSnapshot,
   };
 }

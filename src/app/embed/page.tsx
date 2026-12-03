@@ -33,7 +33,7 @@ import { GlassPanel } from "@/components/ui/GlassPanel";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { buildRouteKey } from "@/data/thuduc-stops";
 import { computePassengerStopMetrics } from "@/engine/eta";
-import { indexPolyline } from "@/engine/polyline";
+import { indexPolyline, projectPointOntoPolylineKm } from "@/engine/polyline";
 import { useFleetEmbedSync } from "@/hooks/useFleetEmbedSync";
 import { useVehicleMotionChannel } from "@/hooks/useInterpolatedVehicles";
 import {
@@ -46,6 +46,7 @@ import {
   type EmbedRouteSyncPayload,
 } from "@/lib/embedProtocol";
 import {
+  applyGeometryStopDistances,
   buildFallbackRouteGeometry,
   buildReversedRouteGeometry,
   getCachedRouteGeometry,
@@ -182,6 +183,7 @@ function EmbedContent() {
     role: "reader",
     endpoint: preferLive ? "/api/fleet/state?source=live" : "/api/fleet/state",
     pollIntervalMs: 1500,
+    disableBroadcastChannel: preferLive,
   });
 
   // When parent explicitly requests LIVE F-BUS data, ignore same-browser MOCK BroadcastChannel ticks
@@ -564,16 +566,38 @@ function EmbedContent() {
     const geom = routeGeometriesByTripId.get(primaryVehicle.tripId);
     const indexed =
       geom && geom.coordinates.length >= 2 ? indexPolyline(geom.coordinates) : null;
-    const stops = primaryRouteForOverlay?.stops ?? [];
+    const rawStops = primaryRouteForOverlay?.stops ?? [];
+    const stops =
+      geom && geom.stopDistancesKm.length === rawStops.length
+        ? applyGeometryStopDistances(rawStops, geom)
+        : rawStops;
+
+    let effectiveProgressKm = primaryVehicle.progressKm;
+    if (
+      indexed &&
+      primaryVehicle.status !== "COMPLETED" &&
+      Math.abs(primaryVehicle.totalDistanceKm - indexed.totalDistanceKm) > 0.05
+    ) {
+      const projected = projectPointOntoPolylineKm(
+        indexed,
+        primaryVehicle.lat,
+        primaryVehicle.lng,
+      );
+      if (projected.distanceKm <= 0.15) {
+        effectiveProgressKm = projected.progressKm;
+      }
+    }
+
     const metrics = computePassengerStopMetrics({
       indexed,
       stops,
       vehicleLat: primaryVehicle.lat,
       vehicleLng: primaryVehicle.lng,
-      progressKm: primaryVehicle.progressKm,
+      progressKm: effectiveProgressKm,
       currentStopOrder: primaryVehicle.currentStopOrder,
       status: primaryVehicle.status,
       dispatchPhase: primaryVehicle.dispatchPhase,
+      speedKmh: primaryVehicle.speedKmh,
       remainingDwellSec: primaryVehicle.remainingDwellSec,
       fuelLevelPct: primaryVehicle.fuelLevelPct,
       avgSpeedKmh: primaryVehicle.speedKmh > 12 ? primaryVehicle.speedKmh : 38,

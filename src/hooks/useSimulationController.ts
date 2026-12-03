@@ -227,13 +227,36 @@ function resolveScheduleWindowsForTrip(
   );
 }
 
-function resolveScheduledLiveTripsAtEpoch(
+export function buildOsrmDistanceByTripId(
+  trips: readonly ActiveTrip[],
+  routeGeometries?: ReadonlyMap<string, RouteGeometry>,
+): Map<string, number> {
+  const map = new Map<string, number>();
+  for (const trip of trips) {
+    if (trip.stops.length < 2) continue;
+    const routeKey = buildRouteKey(trip.stops);
+    const geom =
+      routeGeometries?.get(trip.tripId) ??
+      routeGeometries?.get(routeKey) ??
+      getCachedRouteGeometry(routeKey);
+    if (geom && Number.isFinite(geom.totalDistanceKm) && geom.totalDistanceKm > 0) {
+      map.set(trip.tripId, geom.totalDistanceKm);
+    }
+  }
+  return map;
+}
+
+export function resolveScheduledLiveTripsAtEpoch(
   primaryTrips: readonly ActiveTrip[],
   allTrips: readonly ActiveTrip[],
   catalogVehicles: readonly FleetVehicleCatalogItem[],
   overridesByVehicleCode: Readonly<Record<string, string>>,
   nowMs: number,
   useAutoSchedule: boolean,
+  options: {
+    routeGeometries?: ReadonlyMap<string, RouteGeometry>;
+    activeVehicles?: readonly VehicleSimState[];
+  } = {},
 ): ActiveTrip[] {
   let scheduled: ActiveTrip[];
 
@@ -245,6 +268,25 @@ function resolveScheduledLiveTripsAtEpoch(
     for (const trip of allTrips) {
       allById.set(trip.tripId, trip);
     }
+    const distanceByTripId = buildOsrmDistanceByTripId(allTrips, options.routeGeometries);
+
+    // Lock vehicles that are currently mid-route (IN_SERVICE / DWELLING / DEADHEAD / RETURNING)
+    // so the 15s rollover timer never evicts a bus before it reaches 100% of its OSRM polyline.
+    const lockedTripIdByVehicle = new Map<string, string>();
+    if (options.activeVehicles) {
+      for (const veh of options.activeVehicles) {
+        if (veh.isStandby) continue;
+        const isActivelyRunningTrip =
+          veh.status === "RUNNING" ||
+          veh.status === "DWELLING" ||
+          veh.dispatchPhase === "IN_SERVICE" ||
+          veh.dispatchPhase === "DEADHEAD_TO_ORIGIN" ||
+          veh.dispatchPhase === "RETURNING_TO_DEPOT";
+        if (isActivelyRunningTrip && allById.has(veh.tripId)) {
+          lockedTripIdByVehicle.set(veh.vehicleCode, veh.tripId);
+        }
+      }
+    }
 
     scheduled = primaryTrips.map((primary) => {
       const overrideId = overridesByVehicleCode[primary.vehicleCode];
@@ -254,8 +296,15 @@ function resolveScheduledLiveTripsAtEpoch(
           return candidate;
         }
       }
+      const lockedId = lockedTripIdByVehicle.get(primary.vehicleCode);
+      if (lockedId) {
+        const lockedTrip = allById.get(lockedId);
+        if (lockedTrip && lockedTrip.vehicleCode === primary.vehicleCode) {
+          return lockedTrip;
+        }
+      }
       const vehicleTrips = grouped[primary.vehicleCode] ?? [primary];
-      return pickRealWorldTripForVehicle(vehicleTrips, nowMs) ?? primary;
+      return pickRealWorldTripForVehicle(vehicleTrips, nowMs, distanceByTripId) ?? primary;
     });
   }
 
@@ -629,6 +678,10 @@ export function useSimulationController(): SimulationControllerResult {
         liveOverridesRef.current,
         Date.now(),
         autoScheduleRef.current,
+        {
+          routeGeometries: routeGeometriesRef.current,
+          activeVehicles: snapshotRef.current.vehicles,
+        },
       );
       syncTripsToWorker(effectiveTrips, "LIVE", true);
     },
@@ -819,6 +872,10 @@ export function useSimulationController(): SimulationControllerResult {
         liveOverridesRef.current,
         Date.now(),
         autoScheduleRef.current,
+        {
+          routeGeometries: routeGeometriesRef.current,
+          activeVehicles: snapshotRef.current.vehicles,
+        },
       );
       const currentIds = activeTripsRef.current.map((t) => t.tripId).join("|");
       const nextIds = nextTrips.map((t) => t.tripId).join("|");
@@ -876,6 +933,7 @@ export function useSimulationController(): SimulationControllerResult {
           {},
           targetEpochMs,
           true,
+          { routeGeometries: routeGeometriesRef.current },
         );
         syncTripsToWorker(scheduledTrips, "LIVE", false);
       }
@@ -973,6 +1031,10 @@ export function useSimulationController(): SimulationControllerResult {
         nextOverrides,
         Date.now(),
         autoScheduleRef.current,
+        {
+          routeGeometries: routeGeometriesRef.current,
+          activeVehicles: snapshotRef.current.vehicles,
+        },
       );
       syncTripsToWorker(effectiveTrips, "LIVE", true);
     },

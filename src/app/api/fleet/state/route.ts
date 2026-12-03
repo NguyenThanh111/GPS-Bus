@@ -13,22 +13,20 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     request?.nextUrl?.searchParams?.get("source")?.trim().toLowerCase() === "live";
   const result = await readFleetSnapshot();
 
-  // When `?source=live` is requested without shared Upstash Redis, per-Lambda RAM (`memory`)
-  // diverges across serverless instances and causes vehicles to rubber-band backward/forward.
-  // Always read the shared F-BUS PostgreSQL live-fleet endpoint first in that case.
-  if (preferLive && result.storage !== "redis") {
+  // On production without Upstash Redis (`storage === "fbus-live"`) or when `?source=live`
+  // is requested without shared Redis, NEVER serve per-Lambda RAM — always read the single
+  // shared source of truth from F-BUS PostgreSQL (`/api/trips/live`).
+  if ((preferLive && result.storage !== "redis") || result.storage === "fbus-live") {
     const fbusFallback = await fetchFbusLiveFallbackSnapshot();
-    if (fbusFallback) {
-      return NextResponse.json(
-        {
-          snapshot: fbusFallback,
-          storage: "fbus-live",
-          degraded: result.degraded,
-          fetchedAtIso: new Date().toISOString(),
-        },
-        { status: 200, headers: NO_STORE_HEADERS },
-      );
-    }
+    return NextResponse.json(
+      {
+        snapshot: fbusFallback,
+        storage: "fbus-live",
+        degraded: result.degraded,
+        fetchedAtIso: new Date().toISOString(),
+      },
+      { status: 200, headers: NO_STORE_HEADERS },
+    );
   }
 
   if (result.snapshot && (!preferLive || result.snapshot.dataSourceMode === "LIVE")) {
@@ -117,6 +115,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       ok: true,
       storage: result.storage,
       degraded: result.degraded,
+      persisted: result.persisted ?? true,
       updatedAtIso: result.snapshot.updatedAtIso,
     },
     { status: 200, headers: NO_STORE_HEADERS },

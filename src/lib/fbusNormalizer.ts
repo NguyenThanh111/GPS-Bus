@@ -602,6 +602,47 @@ export function validateTelemetryPingPayload(raw: unknown): PingValidationResult
     return { ok: false, error: "Trường headingDeg không hợp lệ (cần trong [0, 360))." };
   }
 
+  const VALID_STATUSES = new Set(["IDLE", "RUNNING", "PAUSED", "DWELLING", "COMPLETED"]);
+  const VALID_PHASES = new Set([
+    "STANDBY_DEPOT",
+    "DEPOT_IDLE",
+    "DEADHEAD_TO_ORIGIN",
+    "STAGING_AT_ORIGIN",
+    "IN_SERVICE",
+    "RETURNING_TO_DEPOT",
+  ]);
+
+  const rawStatus =
+    typeof obj.status === "string" ? obj.status.trim().toUpperCase() : undefined;
+  const status =
+    rawStatus && VALID_STATUSES.has(rawStatus)
+      ? (rawStatus as TelemetryPingPayload["status"])
+      : undefined;
+
+  const rawPhase =
+    typeof obj.dispatchPhase === "string" ? obj.dispatchPhase.trim().toUpperCase() : undefined;
+  const dispatchPhase =
+    rawPhase && VALID_PHASES.has(rawPhase)
+      ? (rawPhase as TelemetryPingPayload["dispatchPhase"])
+      : undefined;
+
+  const progressKm =
+    typeof obj.progressKm === "number" && Number.isFinite(obj.progressKm) && obj.progressKm >= 0
+      ? obj.progressKm
+      : undefined;
+  const totalDistanceKm =
+    typeof obj.totalDistanceKm === "number" &&
+    Number.isFinite(obj.totalDistanceKm) &&
+    obj.totalDistanceKm >= 0
+      ? obj.totalDistanceKm
+      : undefined;
+  const remainingDwellSec =
+    typeof obj.remainingDwellSec === "number" &&
+    Number.isFinite(obj.remainingDwellSec) &&
+    obj.remainingDwellSec >= 0
+      ? obj.remainingDwellSec
+      : undefined;
+
   return {
     ok: true,
     payload: {
@@ -613,6 +654,11 @@ export function validateTelemetryPingPayload(raw: unknown): PingValidationResult
       fuelLevelPct: fuelLevelPct === 0 ? 0 : fuelLevelPct,
       currentStopOrder,
       headingDeg: headingDeg === 0 ? 0 : headingDeg,
+      ...(status ? { status } : {}),
+      ...(dispatchPhase ? { dispatchPhase } : {}),
+      ...(progressKm !== undefined ? { progressKm } : {}),
+      ...(totalDistanceKm !== undefined ? { totalDistanceKm } : {}),
+      ...(remainingDwellSec !== undefined ? { remainingDwellSec } : {}),
     },
   };
 }

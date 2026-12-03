@@ -118,6 +118,7 @@ export interface UseFleetEmbedSyncOptions {
   idleHeartbeatIntervalMs?: number;
   broadcastFreshnessMs?: number;
   requestTimeoutMs?: number;
+  disableBroadcastChannel?: boolean;
 }
 
 export interface UseFleetEmbedSyncResult extends FleetSyncState {
@@ -216,6 +217,7 @@ export interface FleetSyncControllerOptions {
   idleHeartbeatIntervalMs?: number;
   broadcastFreshnessMs?: number;
   requestTimeoutMs?: number;
+  disableBroadcastChannel?: boolean;
   fetchImpl?: typeof fetch;
   nowMs?: () => number;
   getVisibilityState?: () => string;
@@ -498,7 +500,7 @@ export function createFleetSyncController(
   const start = () => {
     if (disposed) return;
 
-    channel = createChannel(FLEET_BROADCAST_CHANNEL);
+    channel = options.disableBroadcastChannel ? null : createChannel(FLEET_BROADCAST_CHANNEL);
     if (channel && options.role === "reader") {
       channel.onmessage = (event) => {
         if (disposed || !isBroadcastFleetMessage(event.data)) return;
@@ -578,6 +580,7 @@ export function useFleetEmbedSync(
     idleHeartbeatIntervalMs,
     broadcastFreshnessMs,
     requestTimeoutMs,
+    disableBroadcastChannel = false,
   } = options;
 
   const [writerId] = useState<string>(() => generateWriterId());
@@ -603,6 +606,7 @@ export function useFleetEmbedSync(
       idleHeartbeatIntervalMs,
       broadcastFreshnessMs,
       requestTimeoutMs,
+      disableBroadcastChannel,
       onStateChange: (nextState) => setState(nextState),
     });
 
@@ -625,6 +629,7 @@ export function useFleetEmbedSync(
     idleHeartbeatIntervalMs,
     broadcastFreshnessMs,
     requestTimeoutMs,
+    disableBroadcastChannel,
   ]);
 
   const publishSnapshot = useCallback(
