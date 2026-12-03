@@ -554,7 +554,21 @@ export default function HomePage() {
     });
   }, [followedTripId]);
 
-  const motionChannel = useVehicleMotionChannel(displayedVehicles, sim.routeGeometries);
+  const motionChannel = useVehicleMotionChannel(displayedVehicles, sim.routeGeometries, {
+    getZoom: () => mapRef.current?.getZoom() ?? 14.2,
+  });
+  const motionChannelRef = useRef(motionChannel);
+  motionChannelRef.current = motionChannel;
+
+  const handleMapReadyWithSpacing = useCallback(
+    (map: maplibregl.Map) => {
+      handleMapReady(map);
+      map.on("zoom", () => {
+        motionChannelRef.current.reemitLatest();
+      });
+    },
+    [handleMapReady],
+  );
 
   return (
     <main className="gps-bus-workspace relative h-[100dvh] w-full overflow-hidden">
@@ -565,7 +579,7 @@ export default function HomePage() {
         initialPitch={48}
         showNavigationControl
         controlPosition="top-right"
-        onMapReady={handleMapReady}
+        onMapReady={handleMapReadyWithSpacing}
         onBackgroundClick={handleBackgroundClick}
       >
         <Buildings3DLayer enabled={is3D} />
