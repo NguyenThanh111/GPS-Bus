@@ -158,7 +158,9 @@ export function MapCanvas({
       ],
       pitch: initialPitch,
       bearing: initialBearing,
-      maxPitch: 72,
+      maxPitch: 66,
+      fadeDuration: 0,
+      maxTileCacheSize: 64,
       attributionControl: { compact: true },
     });
 

@@ -120,10 +120,16 @@ function EmbedContent() {
   const [ignoreFilter, setIgnoreFilter] = useState(false);
   const [followEnabled, setFollowEnabled] = useState(initialFollow);
   const [activeIndex, setActiveIndex] = useState(0);
+  const [mapZoom, setMapZoom] = useState<number>(initialFollow ? 15.2 : 12.6);
   const [syncedRoute, setSyncedRoute] = useState<EmbedRouteSyncPayload | null>(null);
   const [dynamicGeometries, setDynamicGeometries] = useState<
     Readonly<Record<string, RouteGeometry>>
   >({});
+
+  const stableRoutesRef = useRef<{ sig: string; routes: NonNullable<typeof rawSnapshot>["routes"] }>({
+    sig: "",
+    routes: [],
+  });
 
   const mapRef = useRef<maplibregl.Map | null>(null);
   const is3D = viewMode === "3d";
@@ -206,7 +212,15 @@ function EmbedContent() {
   }, [snapshot?.routes]);
 
   const allVehicles = useMemo(() => snapshot?.vehicles ?? [], [snapshot]);
-  const allRoutes = useMemo(() => snapshot?.routes ?? [], [snapshot]);
+  const allRoutes = useMemo(() => {
+    const incoming = snapshot?.routes ?? [];
+    const sig = incoming.map((r) => `${r.tripId}:${r.stops.length}`).join("|");
+    if (sig === stableRoutesRef.current.sig) {
+      return stableRoutesRef.current.routes;
+    }
+    stableRoutesRef.current = { sig, routes: incoming };
+    return incoming;
+  }, [snapshot?.routes]);
 
   const filteredVehicles = useMemo(() => {
     if (!hasUrlFilter || ignoreFilter) {
@@ -428,6 +442,10 @@ function EmbedContent() {
 
   const handleMapReady = useCallback((map: maplibregl.Map) => {
     mapRef.current = map;
+    setMapZoom(map.getZoom());
+    map.on("zoomend", () => {
+      setMapZoom(map.getZoom());
+    });
   }, []);
 
   const handleToggleViewMode = useCallback(() => {
@@ -442,16 +460,16 @@ function EmbedContent() {
         if (next === "3d") {
           if (!followEnabled || !primaryVehicle) {
             map.easeTo({
-              pitch: 54,
-              zoom: Math.max(map.getZoom(), 15.2),
-              duration: reducedMotion ? 0 : 650,
+              pitch: 32,
+              zoom: Math.max(map.getZoom(), 14.4),
+              duration: reducedMotion ? 0 : 450,
             });
           }
         } else {
           map.easeTo({
             pitch: 0,
             bearing: 0,
-            duration: reducedMotion ? 0 : 500,
+            duration: reducedMotion ? 0 : 400,
           });
         }
       }
@@ -526,9 +544,9 @@ function EmbedContent() {
     <main className="relative h-[100dvh] w-full overflow-hidden">
       <MapCanvas
         theme={theme}
-        initialCenter={[106.7985, 10.8515]}
-        initialZoom={14.2}
-        initialPitch={initialViewMode === "3d" ? 48 : 0}
+        initialCenter={[106.7985, 10.848]}
+        initialZoom={initialFollow ? 15.2 : 12.6}
+        initialPitch={initialViewMode === "3d" ? (initialFollow ? 48 : 20) : 0}
         showNavigationControl={false}
         onMapReady={handleMapReady}
       >
@@ -568,7 +586,10 @@ function EmbedContent() {
           followedTripId={followEnabled ? primaryTripId : null}
         />
 
-        <TrafficLightLayer simulatedEpochMs={simulatedEpochMs} />
+        <TrafficLightLayer
+          simulatedEpochMs={simulatedEpochMs}
+          enabled={followEnabled || mapZoom >= 14.5}
+        />
 
         <BusMarkerLayer
           vehicles={filteredVehicles}

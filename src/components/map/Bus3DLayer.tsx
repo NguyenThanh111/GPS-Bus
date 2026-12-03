@@ -133,38 +133,41 @@ function drawFptTriColorLogo(
 }
 
 function createSideBrandingTexture(frontOnRight: boolean): THREE.CanvasTexture {
-  const width = 1024;
-  const height = 256;
+  const width = 512;
+  const height = 128;
   const canvas = document.createElement("canvas");
   canvas.width = width;
   canvas.height = height;
   const ctx = canvas.getContext("2d");
 
   if (ctx) {
+    ctx.scale(0.5, 0.5);
+    const drawW = 1024;
+    const drawH = 256;
     // Authentic Pearl-White FPT University coach hull
     ctx.fillStyle = "#f8fafc";
-    ctx.fillRect(0, 0, width, height);
+    ctx.fillRect(0, 0, drawW, drawH);
 
     // Subtle FPT Orange roof-edge accent stripe
     ctx.fillStyle = "#f37021";
-    ctx.fillRect(0, 0, width, 7);
+    ctx.fillRect(0, 0, drawW, 7);
 
     // Panoramic dark tinted coach windows (with diagonal front-door drop silhouette oriented toward bus nose)
     ctx.fillStyle = "#0f172a";
     ctx.beginPath();
     if (!frontOnRight) {
       ctx.moveTo(24, 16);
-      ctx.lineTo(width - 28, 16);
-      ctx.lineTo(width - 28, 102);
+      ctx.lineTo(drawW - 28, 16);
+      ctx.lineTo(drawW - 28, 102);
       ctx.lineTo(138, 102);
       ctx.lineTo(106, 128);
       ctx.lineTo(24, 128);
     } else {
       ctx.moveTo(28, 16);
-      ctx.lineTo(width - 24, 16);
-      ctx.lineTo(width - 24, 128);
-      ctx.lineTo(width - 106, 128);
-      ctx.lineTo(width - 138, 102);
+      ctx.lineTo(drawW - 24, 16);
+      ctx.lineTo(drawW - 24, 128);
+      ctx.lineTo(drawW - 106, 128);
+      ctx.lineTo(drawW - 138, 102);
       ctx.lineTo(28, 102);
     }
     ctx.closePath();
@@ -176,13 +179,13 @@ function createSideBrandingTexture(frontOnRight: boolean): THREE.CanvasTexture {
     glassGrad.addColorStop(0.5, "rgba(15, 23, 42, 0.05)");
     glassGrad.addColorStop(1, "rgba(15, 23, 42, 0.24)");
     ctx.fillStyle = glassGrad;
-    ctx.fillRect(24, 16, width - 52, 86);
+    ctx.fillRect(24, 16, drawW - 52, 86);
 
     // Sleek dark vertical window mullions
     ctx.fillStyle = "#1e293b";
     const paneCount = 6;
     const winStart = frontOnRight ? 28 : 142;
-    const spanW = (width - 170) / paneCount;
+    const spanW = (drawW - 170) / paneCount;
     for (let i = 1; i < paneCount; i += 1) {
       ctx.fillRect(winStart + i * spanW - 4, 16, 8, 86);
     }
@@ -196,10 +199,10 @@ function createSideBrandingTexture(frontOnRight: boolean): THREE.CanvasTexture {
       ctx.lineTo(170, 106);
       ctx.lineTo(144, 106);
     } else {
-      ctx.moveTo(width - 142, 16);
-      ctx.lineTo(width - 118, 16);
-      ctx.lineTo(width - 144, 106);
-      ctx.lineTo(width - 170, 106);
+      ctx.moveTo(drawW - 142, 16);
+      ctx.lineTo(drawW - 118, 16);
+      ctx.lineTo(drawW - 144, 106);
+      ctx.lineTo(drawW - 170, 106);
     }
     ctx.closePath();
     ctx.fill();
@@ -251,7 +254,7 @@ function createSideBrandingTexture(frontOnRight: boolean): THREE.CanvasTexture {
     ctx.lineWidth = 3;
     ctx.beginPath();
     ctx.moveTo(0, 182);
-    ctx.lineTo(width, 182);
+    ctx.lineTo(drawW, 182);
     for (const seamX of [315, 455, 595, 735]) {
       ctx.moveTo(seamX, 182);
       ctx.lineTo(seamX, 248);
@@ -265,7 +268,7 @@ function createSideBrandingTexture(frontOnRight: boolean): THREE.CanvasTexture {
     }
 
     // Rear metallic engine air-intake vent grille (strictly at rear end, matching both photos)
-    const ventX = frontOnRight ? 34 : width - 96;
+    const ventX = frontOnRight ? 34 : drawW - 96;
     ctx.fillStyle = "#475569";
     ctx.fillRect(ventX, 188, 62, 46);
     ctx.fillStyle = "#cbd5e1";
@@ -275,7 +278,7 @@ function createSideBrandingTexture(frontOnRight: boolean): THREE.CanvasTexture {
 
     // Sleek dark slate lower rocker sill
     ctx.fillStyle = "#334155";
-    ctx.fillRect(0, 248, width, 8);
+    ctx.fillRect(0, 248, drawW, 8);
   }
 
   const texture = new THREE.CanvasTexture(canvas);
@@ -888,19 +891,31 @@ export function Bus3DLayer({
     (interpolated: readonly InterpolatedVehicle[]) => {
       const poses = posesRef.current;
       const seen = new Set<string>();
+      let changed = false;
 
       for (let i = 0; i < interpolated.length; i += 1) {
         const v = interpolated[i];
         seen.add(v.tripId);
         const existing = poses.get(v.tripId);
         if (existing) {
-          existing.vehicleCode = v.vehicleCode;
-          existing.lat = v.lat;
-          existing.lng = v.lng;
-          existing.headingDeg = v.headingDeg;
-          existing.speedKmh = v.speedKmh;
-          existing.fuelLevelPct = v.fuelLevelPct;
+          if (
+            existing.vehicleCode !== v.vehicleCode ||
+            Math.abs(existing.lat - v.lat) > 1e-6 ||
+            Math.abs(existing.lng - v.lng) > 1e-6 ||
+            Math.abs(existing.headingDeg - v.headingDeg) > 0.25 ||
+            Math.abs(existing.speedKmh - v.speedKmh) > 0.2 ||
+            Math.abs(existing.fuelLevelPct - v.fuelLevelPct) > 0.5
+          ) {
+            changed = true;
+            existing.vehicleCode = v.vehicleCode;
+            existing.lat = v.lat;
+            existing.lng = v.lng;
+            existing.headingDeg = v.headingDeg;
+            existing.speedKmh = v.speedKmh;
+            existing.fuelLevelPct = v.fuelLevelPct;
+          }
         } else {
+          changed = true;
           poses.set(v.tripId, {
             tripId: v.tripId,
             vehicleCode: v.vehicleCode,
@@ -915,11 +930,12 @@ export function Bus3DLayer({
 
       for (const tripId of poses.keys()) {
         if (!seen.has(tripId)) {
+          changed = true;
           poses.delete(tripId);
         }
       }
 
-      if (enabledRef.current && map) {
+      if (changed && enabledRef.current && map) {
         map.triggerRepaint();
       }
     },
@@ -1002,7 +1018,8 @@ export function Bus3DLayer({
           renderer = new THREE.WebGLRenderer({
             canvas: mapInstance.getCanvas(),
             context: gl,
-            antialias: true,
+            antialias: false,
+            powerPreference: "high-performance",
           });
           renderer.autoClear = false;
         } catch {
@@ -1030,23 +1047,50 @@ export function Bus3DLayer({
           resources.rearBrandingMat.emissiveIntensity = isDark ? 0.35 : 0;
         }
 
-        const zoomScale = computeBusZoomScale(map.getZoom());
+        const currentZoom = map.getZoom();
+        const zoomScale = computeBusZoomScale(currentZoom);
         const poses = posesRef.current;
         const activeIds = new Set<string>();
+        const viewBounds = map.getBounds();
+        const padDeg = 0.008;
+        const minLng = viewBounds.getWest() - padDeg;
+        const maxLng = viewBounds.getEast() + padDeg;
+        const minLat = viewBounds.getSouth() - padDeg;
+        const maxLat = viewBounds.getNorth() + padDeg;
+        const isOverviewZoom = currentZoom < 13.6;
 
         for (const [tripId, pose] of poses.entries()) {
           activeIds.add(tripId);
+          const isHighlighted =
+            selectedTripIdRef.current === tripId || followedTripIdRef.current === tripId;
+          const inViewport =
+            pose.lng >= minLng &&
+            pose.lng <= maxLng &&
+            pose.lat >= minLat &&
+            pose.lat <= maxLat;
+          const shouldRender3D = inViewport && (!isOverviewZoom || isHighlighted);
+
           let instance = busMeshes.get(tripId);
+          if (!shouldRender3D) {
+            if (instance) {
+              instance.group.visible = false;
+            }
+            continue;
+          }
+
           if (!instance) {
             instance = buildBusMeshInstance(pose.vehicleCode, resources);
             busMeshes.set(tripId, instance);
             scene.add(instance.group);
-          } else if (instance.vehicleCode !== pose.vehicleCode) {
-            instance.vehicleCode = pose.vehicleCode;
-            instance.roofBadgeMesh.material = createRoofBadgeMaterial(
-              pose.vehicleCode,
-              resources,
-            );
+          } else {
+            instance.group.visible = true;
+            if (instance.vehicleCode !== pose.vehicleCode) {
+              instance.vehicleCode = pose.vehicleCode;
+              instance.roofBadgeMesh.material = createRoofBadgeMaterial(
+                pose.vehicleCode,
+                resources,
+              );
+            }
           }
 
           const merc = maplibregl.MercatorCoordinate.fromLngLat([pose.lng, pose.lat], 0);
@@ -1068,8 +1112,6 @@ export function Bus3DLayer({
           instance.brakeBarMesh.material = tailMat;
 
           const outOfFuel = isVehicleOutOfFuel({ fuelLevelPct: pose.fuelLevelPct });
-          const isHighlighted =
-            selectedTripIdRef.current === tripId || followedTripIdRef.current === tripId;
           if (outOfFuel) {
             instance.statusRingMesh.visible = true;
             instance.statusRingMesh.material = resources.outOfFuelRingMat;
