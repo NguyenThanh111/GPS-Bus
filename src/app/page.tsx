@@ -1,5 +1,6 @@
 "use client";
 
+import { Layers, LocateFixed, Navigation, Pause, Play } from "lucide-react";
 import type * as maplibregl from "maplibre-gl";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Buildings3DLayer } from "@/components/map/Buildings3DLayer";
@@ -27,6 +28,9 @@ import {
   TransitSidebar,
   type TransitSidebarTab,
 } from "@/components/transit/TransitSidebar";
+import { Badge } from "@/components/ui/Badge";
+import { Button } from "@/components/ui/Button";
+import { GlassPanel } from "@/components/ui/GlassPanel";
 import { buildRouteKey, THUDUC_STOPS } from "@/data/thuduc-stops";
 import { useSimulationController } from "@/hooks/useSimulationController";
 import {
@@ -54,6 +58,7 @@ export default function HomePage() {
   const [selectedTripId, setSelectedTripId] = useState<string | null>(null);
   const [selectedBusTripId, setSelectedBusTripId] = useState<string | null>(null);
   const [followedTripId, setFollowedTripId] = useState<string | null>(null);
+  const [focusedTripId, setFocusedTripId] = useState<string | null>(null);
   const pendingSwitchedTripIdRef = useRef<string | null>(null);
   const [fitSelectedTrigger, setFitSelectedTrigger] = useState(0);
 
@@ -82,12 +87,13 @@ export default function HomePage() {
     return Number.isFinite(parsed) ? parsed : 0;
   }, [sim.snapshot.simulatedTimeIso]);
 
-  // Clear pending trip switch guard whenever mode changes
+  // Clear pending trip switch guard & single-trip focus whenever mode changes
   useEffect(() => {
     pendingSwitchedTripIdRef.current = null;
+    setFocusedTripId(null);
   }, [sim.dataSourceMode]);
 
-  // Clear stale bus selection / follow state when fleet changes (e.g. Mock <-> Live or trip switch)
+  // Clear stale bus selection / follow / focus state when fleet changes (e.g. Mock <-> Live or trip switch)
   useEffect(() => {
     const activeIds = new Set(sim.snapshot.vehicles.map((v) => v.tripId));
     const pendingTripId = pendingSwitchedTripIdRef.current;
@@ -109,7 +115,14 @@ export default function HomePage() {
     ) {
       setFollowedTripId(null);
     }
-  }, [sim.snapshot.vehicles, selectedBusTripId, followedTripId]);
+    if (
+      focusedTripId &&
+      focusedTripId !== pendingSwitchedTripIdRef.current &&
+      !activeIds.has(focusedTripId)
+    ) {
+      setFocusedTripId(null);
+    }
+  }, [sim.snapshot.vehicles, selectedBusTripId, followedTripId, focusedTripId]);
 
   // Detect when the user clicked a matched outbound/preview route in RoutePlannerTab
   const selectedPreviewRoute = useMemo(() => {
@@ -288,6 +301,43 @@ export default function HomePage() {
     };
   }, [selectedStop, mapStops]);
 
+  const focusedVehicle = useMemo(
+    () =>
+      focusedTripId
+        ? sim.snapshot.vehicles.find((v) => v.tripId === focusedTripId) ?? null
+        : null,
+    [focusedTripId, sim.snapshot.vehicles],
+  );
+  const activeFocusedTripId = focusedVehicle?.tripId ?? null;
+
+  const displayedVehicles = useMemo(
+    () =>
+      activeFocusedTripId
+        ? sim.snapshot.vehicles.filter((v) => v.tripId === activeFocusedTripId)
+        : sim.snapshot.vehicles,
+    [activeFocusedTripId, sim.snapshot.vehicles],
+  );
+
+  const displayedMapRoutes = useMemo(
+    () =>
+      activeFocusedTripId
+        ? mapRoutes.filter((r) => r.tripId === activeFocusedTripId)
+        : mapRoutes,
+    [activeFocusedTripId, mapRoutes],
+  );
+
+  const displayedMapStops = useMemo(() => {
+    if (!activeFocusedTripId) return mapStops;
+    const focusedRoute = sim.snapshot.routes.find((r) => r.tripId === activeFocusedTripId);
+    if (!focusedRoute) return mapStops;
+    const focusedStopKeys = new Set(
+      focusedRoute.stops
+        .map((stop) => normalizePlannerStopId(stop.locationId, stop.name))
+        .filter((key) => key.length > 0),
+    );
+    return mapStops.filter((stop) => focusedStopKeys.has(stop.locationId));
+  }, [activeFocusedTripId, mapStops, sim.snapshot.routes]);
+
   const paddingLayout = useMemo<MapPaddingLayout>(
     () => ({
       sidebarOpen,
@@ -297,15 +347,57 @@ export default function HomePage() {
     [sidebarOpen, dockExpanded, isMobile],
   );
 
-  const handleSelectRoute = useCallback((tripId: string | null) => {
-    setSelectedTripId(tripId);
-    setSelectedStop(null);
-    if (tripId) {
-      setFitSelectedTrigger((count) => count + 1);
-    } else {
+  const handleSelectRoute = useCallback(
+    (tripId: string | null) => {
+      setSelectedTripId(tripId);
+      setSelectedStop(null);
+      if (tripId) {
+        if (focusedTripId && focusedTripId !== tripId) {
+          setFocusedTripId(null);
+          setFollowedTripId(null);
+        }
+        setFitSelectedTrigger((count) => count + 1);
+      } else {
+        setSelectedBusTripId(null);
+      }
+    },
+    [focusedTripId],
+  );
+
+  const { startOnlyVehicle, startAll: simStartAll, startThuDucCluster: simStartThuDucCluster } =
+    sim;
+
+  const handleStartFixedTrip = useCallback(
+    (tripId: string) => {
+      setFocusedTripId(tripId);
+      setSelectedTripId(tripId);
       setSelectedBusTripId(null);
-    }
+      setSelectedStop(null);
+      setViewMode("3d");
+      setFollowedTripId(tripId);
+      if (isMobile) {
+        setSidebarOpen(false);
+        setDockExpanded(false);
+      }
+      startOnlyVehicle(tripId);
+    },
+    [isMobile, startOnlyVehicle],
+  );
+
+  const handleExitFocusMode = useCallback(() => {
+    setFocusedTripId(null);
+    setFollowedTripId(null);
   }, []);
+
+  const handleStartAll = useCallback(() => {
+    setFocusedTripId(null);
+    simStartAll();
+  }, [simStartAll]);
+
+  const handleStartThuDucCluster = useCallback(() => {
+    setFocusedTripId(null);
+    simStartThuDucCluster();
+  }, [simStartThuDucCluster]);
 
   const handleSelectVehicleOnMap = useCallback((tripId: string | null) => {
     setSelectedBusTripId(tripId);
@@ -409,8 +501,18 @@ export default function HomePage() {
       if (currentVehicle && followedTripId === currentVehicle.tripId) {
         setFollowedTripId(nextTripId);
       }
+      if (currentVehicle && focusedTripId === currentVehicle.tripId) {
+        setFocusedTripId(nextTripId);
+      }
     },
-    [sim.snapshot.vehicles, selectVehicleTrip, selectedTripId, selectedBusTripId, followedTripId],
+    [
+      sim.snapshot.vehicles,
+      selectVehicleTrip,
+      selectedTripId,
+      selectedBusTripId,
+      followedTripId,
+      focusedTripId,
+    ],
   );
 
   const handleMapReady = useCallback((map: maplibregl.Map) => {
@@ -427,11 +529,13 @@ export default function HomePage() {
           typeof window.matchMedia === "function" &&
           window.matchMedia("(prefers-reduced-motion: reduce)").matches;
         if (next === "3d") {
-          map.easeTo({
-            pitch: 54,
-            zoom: Math.max(map.getZoom(), 15.2),
-            duration: reducedMotion ? 0 : 650,
-          });
+          if (!followedTripId) {
+            map.easeTo({
+              pitch: 54,
+              zoom: Math.max(map.getZoom(), 15.2),
+              duration: reducedMotion ? 0 : 650,
+            });
+          }
         } else {
           map.easeTo({
             pitch: 0,
@@ -442,7 +546,7 @@ export default function HomePage() {
       }
       return next;
     });
-  }, []);
+  }, [followedTripId]);
 
   return (
     <main className="gps-bus-workspace relative h-[100dvh] w-full overflow-hidden">
@@ -459,21 +563,21 @@ export default function HomePage() {
         <Buildings3DLayer enabled={is3D} />
 
         <RoutePolylineLayer
-          routes={mapRoutes}
-          selectedTripId={selectedTripId}
-          vehicles={sim.snapshot.vehicles}
+          routes={displayedMapRoutes}
+          selectedTripId={activeFocusedTripId ?? selectedTripId}
+          vehicles={displayedVehicles}
           isRushHour={sim.snapshot.isRushHour}
           paddingLayout={paddingLayout}
           fitSelectedTrigger={fitSelectedTrigger}
-          disableAutoFit={followedTripId !== null && followedTripId === selectedTripId}
+          disableAutoFit={followedTripId !== null && followedTripId === (activeFocusedTripId ?? selectedTripId)}
           onSelectRoute={handleSelectRoute}
         />
 
-        <StopLayer stops={mapStops} onSelectStop={handleSelectStop} />
+        <StopLayer stops={displayedMapStops} onSelectStop={handleSelectStop} />
 
         <Bus3DLayer
           enabled={is3D}
-          vehicles={sim.snapshot.vehicles}
+          vehicles={displayedVehicles}
           routeGeometries={sim.routeGeometries}
           selectedTripId={selectedBusTripId}
           followedTripId={followedTripId}
@@ -482,7 +586,7 @@ export default function HomePage() {
         <TrafficLightLayer simulatedEpochMs={simulatedEpochMs} />
 
         <BusMarkerLayer
-          vehicles={sim.snapshot.vehicles}
+          vehicles={displayedVehicles}
           routeGeometries={sim.routeGeometries}
           selectedTripId={selectedBusTripId}
           followedTripId={followedTripId}
@@ -492,6 +596,7 @@ export default function HomePage() {
           onRefuelVehicle={sim.refuelFull}
           showPopupOnClick
           hide2DBusBody={is3D}
+          chaseCamera3D={is3D}
         />
 
         <StopEtaPopup
@@ -533,6 +638,7 @@ export default function HomePage() {
         selectedTripId={selectedTripId}
         selectedStopLocationId={selectedStop?.locationId ?? null}
         followedTripId={followedTripId}
+        focusedTripId={activeFocusedTripId}
         isLoading={sim.isLoadingLive && sim.snapshot.routes.length === 0}
         theme={theme}
         isOpen={sidebarOpen}
@@ -546,7 +652,103 @@ export default function HomePage() {
         onSelectRoute={handleSelectRoute}
         onSelectStop={handleSelectStop}
         onToggleFollow={handleToggleFollow}
+        onStartFixedTrip={handleStartFixedTrip}
+        onPauseVehicle={sim.pauseVehicle}
+        onExitFocusMode={handleExitFocusMode}
       />
+
+      {focusedVehicle && (!isMobile || (!sidebarOpen && !dockExpanded)) ? (
+        <div className="pointer-events-auto fixed bottom-16 left-1/2 z-20 max-w-[calc(100vw-24px)] -translate-x-1/2 sm:bottom-4">
+          <GlassPanel
+            dark={theme === "dark"}
+            className={`flex flex-wrap items-center justify-center gap-1.5 px-2.5 py-1.5 ${
+              theme === "dark" ? "text-slate-50" : "bg-white/95 text-fpt-navy"
+            }`}
+          >
+            <div className="flex items-center gap-1.5 px-1">
+              <Badge variant="orange" dark={theme === "dark"} className="font-mono tabular-nums">
+                {focusedVehicle.routeCode}
+              </Badge>
+              <span className="font-mono text-xs font-bold tabular-nums">
+                Xe {focusedVehicle.vehicleCode}
+              </span>
+              <span
+                className={`font-mono text-xs tabular-nums ${
+                  theme === "dark" ? "text-slate-300" : "text-muted-slate"
+                }`}
+              >
+                {focusedVehicle.speedKmh.toFixed(1)} km/h
+              </span>
+            </div>
+
+            <span
+              aria-hidden="true"
+              className={`hidden h-5 w-px sm:inline-block ${
+                theme === "dark" ? "bg-glass-border" : "bg-whisper-border"
+              }`}
+            />
+
+            {focusedVehicle.status === "RUNNING" || focusedVehicle.status === "DWELLING" ? (
+              <Button
+                variant="secondary"
+                size="sm"
+                dark={theme === "dark"}
+                onClick={() => sim.pauseVehicle(focusedVehicle.tripId)}
+              >
+                <Pause className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
+                <span>Tạm dừng</span>
+              </Button>
+            ) : (
+              <Button
+                variant="primary"
+                size="sm"
+                dark={theme === "dark"}
+                onClick={() => handleStartFixedTrip(focusedVehicle.tripId)}
+              >
+                <Play className="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
+                <span>Tiếp tục</span>
+              </Button>
+            )}
+
+            <Button
+              variant={followedTripId === focusedVehicle.tripId && is3D ? "primary" : "secondary"}
+              size="sm"
+              dark={theme === "dark"}
+              aria-pressed={followedTripId === focusedVehicle.tripId && is3D}
+              onClick={() => {
+                if (followedTripId === focusedVehicle.tripId && is3D) {
+                  setFollowedTripId(null);
+                } else {
+                  setViewMode("3d");
+                  setFollowedTripId(focusedVehicle.tripId);
+                }
+              }}
+            >
+              {followedTripId === focusedVehicle.tripId && is3D ? (
+                <LocateFixed className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
+              ) : (
+                <Navigation className="h-3.5 w-3.5 text-fpt-orange" strokeWidth={1.75} aria-hidden="true" />
+              )}
+              <span>
+                {followedTripId === focusedVehicle.tripId && is3D
+                  ? "Đang theo xe 3D"
+                  : "Góc nhìn theo xe"}
+              </span>
+            </Button>
+
+            <Button
+              variant="ghost"
+              size="sm"
+              dark={theme === "dark"}
+              onClick={handleExitFocusMode}
+              title="Hiện lại tất cả các tuyến và xe trên bản đồ"
+            >
+              <Layers className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
+              <span className="hidden sm:inline">Tất cả tuyến</span>
+            </Button>
+          </GlassPanel>
+        </div>
+      ) : null}
 
       <SimulatorDock
         theme={theme}
@@ -570,14 +772,14 @@ export default function HomePage() {
         activeWriterConflict={sim.activeWriterConflict}
         selectedTripId={selectedTripId}
         followedTripId={followedTripId}
-        onStartAll={sim.startAll}
-        onStartThuDucCluster={sim.startThuDucCluster}
+        onStartAll={handleStartAll}
+        onStartThuDucCluster={handleStartThuDucCluster}
         onPauseAll={sim.pauseAll}
         onRestartAll={sim.restartAll}
         onJumpRushHour={sim.jumpToRushHour}
         onAutoLoopChange={sim.setAutoLoop}
         onModeChange={sim.setDataSourceMode}
-        onStartVehicle={sim.startVehicle}
+        onStartVehicle={handleStartFixedTrip}
         onPauseVehicle={sim.pauseVehicle}
         onRestartVehicle={sim.restartVehicle}
         onToggleTrafficJam={sim.toggleTrafficJam}

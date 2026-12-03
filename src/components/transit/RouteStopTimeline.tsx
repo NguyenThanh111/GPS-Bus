@@ -7,9 +7,12 @@ import {
   Clock,
   Fuel,
   GraduationCap,
+  Layers,
   LocateFixed,
   MapPin,
   Navigation,
+  Pause,
+  Play,
   TrainFront,
 } from "lucide-react";
 import { useMemo } from "react";
@@ -44,20 +47,42 @@ export interface RouteStopTimelineProps {
   simulatedEpochMs: number;
   selectedStopLocationId?: string | null;
   followedTripId?: string | null;
+  focusedTripId?: string | null;
   dark?: boolean;
   onBack?: () => void;
   onSelectStop?: (stop: TripStop) => void;
   onToggleFollow?: (tripId: string) => void;
+  onStartFixedTrip?: (tripId: string) => void;
+  onPauseVehicle?: (tripId: string) => void;
+  onExitFocusMode?: () => void;
 }
 
 function StopKindIcon({ kind }: { kind: StopKind }) {
   switch (kind) {
     case "CAMPUS":
-      return <GraduationCap className="h-3.5 w-3.5 text-fpt-orange" strokeWidth={1.75} aria-hidden="true" />;
+      return (
+        <GraduationCap
+          className="h-3.5 w-3.5 text-fpt-orange"
+          strokeWidth={1.75}
+          aria-hidden="true"
+        />
+      );
     case "METRO_STATION":
-      return <TrainFront className="h-3.5 w-3.5 text-fpt-orange" strokeWidth={1.75} aria-hidden="true" />;
+      return (
+        <TrainFront
+          className="h-3.5 w-3.5 text-fpt-orange"
+          strokeWidth={1.75}
+          aria-hidden="true"
+        />
+      );
     default:
-      return <MapPin className="h-3.5 w-3.5 text-fpt-orange" strokeWidth={1.75} aria-hidden="true" />;
+      return (
+        <MapPin
+          className="h-3.5 w-3.5 text-fpt-orange"
+          strokeWidth={1.75}
+          aria-hidden="true"
+        />
+      );
   }
 }
 
@@ -80,10 +105,14 @@ export function RouteStopTimeline({
   simulatedEpochMs,
   selectedStopLocationId = null,
   followedTripId = null,
+  focusedTripId = null,
   dark = false,
   onBack,
   onSelectStop,
   onToggleFollow,
+  onStartFixedTrip,
+  onPauseVehicle,
+  onExitFocusMode,
 }: RouteStopTimelineProps) {
   const sortedStops = useMemo(() => {
     const ordered = [...route.stops].sort((a, b) => a.stopOrder - b.stopOrder);
@@ -101,7 +130,9 @@ export function RouteStopTimeline({
       geometry && geometry.coordinates.length >= 2
         ? geometry
         : buildFallbackRouteGeometry(buildRouteKey(sortedStops), sortedStops);
-    return resolved.coordinates.length >= 2 ? indexPolyline(resolved.coordinates) : null;
+    return resolved.coordinates.length >= 2
+      ? indexPolyline(resolved.coordinates)
+      : null;
   }, [geometry, sortedStops]);
 
   const totalDistanceKm = useMemo(() => {
@@ -116,7 +147,9 @@ export function RouteStopTimeline({
     if (!vehicle || !indexed) return map;
 
     const effectiveAvgSpeed =
-      typeof avgSpeedKmh === "number" && Number.isFinite(avgSpeedKmh) && avgSpeedKmh > 0
+      typeof avgSpeedKmh === "number" &&
+      Number.isFinite(avgSpeedKmh) &&
+      avgSpeedKmh > 0
         ? avgSpeedKmh
         : vehicle.speedKmh >= 12
           ? vehicle.speedKmh
@@ -145,6 +178,10 @@ export function RouteStopTimeline({
   const lowFuel = vehicle ? isVehicleLowFuel(vehicle) : false;
   const congested = vehicle ? isVehicleCongested(vehicle) : false;
   const isFollowing = Boolean(vehicle && followedTripId === vehicle.tripId);
+  const isFocused = Boolean(vehicle && focusedTripId === vehicle.tripId);
+  const isVehicleRunning = Boolean(
+    vehicle && (vehicle.status === "RUNNING" || vehicle.status === "DWELLING"),
+  );
 
   return (
     <div className="flex h-full flex-col">
@@ -161,7 +198,11 @@ export function RouteStopTimeline({
             onClick={onBack}
             className="-ml-2 justify-start"
           >
-            <ArrowLeft className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
+            <ArrowLeft
+              className="h-4 w-4"
+              strokeWidth={1.75}
+              aria-hidden="true"
+            />
             Danh sách tuyến
           </Button>
         </div>
@@ -174,7 +215,11 @@ export function RouteStopTimeline({
       >
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <Badge variant="orange" dark={dark} className="font-mono tabular-nums">
+            <Badge
+              variant="orange"
+              dark={dark}
+              className="font-mono tabular-nums"
+            >
               {route.routeCode}
             </Badge>
             <span
@@ -193,16 +238,26 @@ export function RouteStopTimeline({
               onClick={() => onToggleFollow(vehicle.tripId)}
             >
               {isFollowing ? (
-                <LocateFixed className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
+                <LocateFixed
+                  className="h-3.5 w-3.5"
+                  strokeWidth={1.75}
+                  aria-hidden="true"
+                />
               ) : (
-                <Navigation className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
+                <Navigation
+                  className="h-3.5 w-3.5"
+                  strokeWidth={1.75}
+                  aria-hidden="true"
+                />
               )}
               {isFollowing ? "Đang bám" : "Bám xe"}
             </Button>
           ) : null}
         </div>
 
-        <h3 className="mt-1.5 text-sm font-bold leading-snug">{route.routeName}</h3>
+        <h3 className="mt-1.5 text-sm font-bold leading-snug">
+          {route.routeName}
+        </h3>
 
         {vehicle ? (
           <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
@@ -212,7 +267,8 @@ export function RouteStopTimeline({
                   ? "critical"
                   : vehicle.status === "RUNNING"
                     ? "live"
-                    : vehicle.status === "PAUSED" || vehicle.status === "DWELLING"
+                    : vehicle.status === "PAUSED" ||
+                        vehicle.status === "DWELLING"
                       ? "warning"
                       : "neutral"
               }
@@ -245,12 +301,18 @@ export function RouteStopTimeline({
                 strokeWidth={1.75}
                 aria-hidden="true"
               />
-              {outOfFuel ? "Hết xăng (0%)" : `${vehicle.fuelLevelPct.toFixed(1)}%`}
+              {outOfFuel
+                ? "Hết xăng (0%)"
+                : `${vehicle.fuelLevelPct.toFixed(1)}%`}
             </span>
 
             {congested ? (
               <Badge variant="critical" dark={dark}>
-                <AlertTriangle className="h-3 w-3" strokeWidth={1.75} aria-hidden="true" />
+                <AlertTriangle
+                  className="h-3 w-3"
+                  strokeWidth={1.75}
+                  aria-hidden="true"
+                />
                 Kẹt xe
               </Badge>
             ) : null}
@@ -264,6 +326,65 @@ export function RouteStopTimeline({
             Chưa có xe đang vận hành trên tuyến này.
           </p>
         )}
+
+        {vehicle && onStartFixedTrip ? (
+          <div className="mt-3 flex flex-wrap items-center gap-1.5">
+            {isFocused && isVehicleRunning && onPauseVehicle ? (
+              <Button
+                variant="secondary"
+                size="sm"
+                dark={dark}
+                onClick={() => onPauseVehicle(vehicle.tripId)}
+                className="flex-1"
+              >
+                <Pause
+                  className="h-3.5 w-3.5 shrink-0"
+                  strokeWidth={1.75}
+                  aria-hidden="true"
+                />
+                <span>Tạm dừng</span>
+              </Button>
+            ) : (
+              <Button
+                variant="primary"
+                size="sm"
+                dark={dark}
+                disabled={outOfFuel}
+                onClick={() => onStartFixedTrip(vehicle.tripId)}
+                className="flex-1"
+              >
+                <Play
+                  className="h-3.5 w-3.5 shrink-0"
+                  strokeWidth={2}
+                  aria-hidden="true"
+                />
+                <span>
+                  {isFocused && vehicle.status === "PAUSED"
+                    ? "Tiếp tục hành trình"
+                    : "Bắt đầu hành trình"}
+                </span>
+              </Button>
+            )}
+
+            {isFocused && onExitFocusMode ? (
+              <Button
+                variant="ghost"
+                size="sm"
+                dark={dark}
+                onClick={onExitFocusMode}
+                title="Hiện lại tất cả các tuyến và xe trên bản đồ"
+                className={`border ${dark ? "border-glass-border" : "border-whisper-border"}`}
+              >
+                <Layers
+                  className="h-3.5 w-3.5 shrink-0"
+                  strokeWidth={1.75}
+                  aria-hidden="true"
+                />
+                <span>Tất cả</span>
+              </Button>
+            ) : null}
+          </div>
+        ) : null}
       </div>
 
       <ol className="flex-1 overflow-y-auto py-3">
@@ -300,12 +421,17 @@ export function RouteStopTimeline({
 
           const etaSec = stopEtas.get(stop.stopOrder) ?? null;
           const remainingKm =
-            vehicle && isActiveVehicle && stop.stopOrder >= vehicle.currentStopOrder
+            vehicle &&
+            isActiveVehicle &&
+            stop.stopOrder >= vehicle.currentStopOrder
               ? Math.max(0, stop.distanceFromStartKm - vehicle.progressKm)
               : null;
 
           return (
-            <li key={`${stop.locationId}-${stop.stopOrder}`} className="relative flex gap-3">
+            <li
+              key={`${stop.locationId}-${stop.stopOrder}`}
+              className="relative flex gap-3"
+            >
               <div className="flex w-7 shrink-0 flex-col items-center">
                 <span
                   className={`z-10 flex h-7 w-7 items-center justify-center rounded-full border-2 font-mono text-xs font-bold tabular-nums transition-colors ${
@@ -392,8 +518,16 @@ export function RouteStopTimeline({
 
                   <div className="shrink-0 text-right">
                     {isDwellingHere ? (
-                      <Badge variant="warning" dark={dark} className="font-mono tabular-nums">
-                        <Clock className="h-3 w-3" strokeWidth={1.75} aria-hidden="true" />
+                      <Badge
+                        variant="warning"
+                        dark={dark}
+                        className="font-mono tabular-nums"
+                      >
+                        <Clock
+                          className="h-3 w-3"
+                          strokeWidth={1.75}
+                          aria-hidden="true"
+                        />
                         {vehicle && vehicle.remainingDwellSec > 0
                           ? `Dừng ${Math.ceil(vehicle.remainingDwellSec)}s`
                           : "Đang dừng"}
@@ -429,9 +563,17 @@ export function RouteStopTimeline({
                     }`}
                   >
                     {outOfFuel ? (
-                      <Fuel className="h-3 w-3" strokeWidth={1.75} aria-hidden="true" />
+                      <Fuel
+                        className="h-3 w-3"
+                        strokeWidth={1.75}
+                        aria-hidden="true"
+                      />
                     ) : (
-                      <Bus className="h-3 w-3" strokeWidth={1.75} aria-hidden="true" />
+                      <Bus
+                        className="h-3 w-3"
+                        strokeWidth={1.75}
+                        aria-hidden="true"
+                      />
                     )}
                     <span className="font-mono tabular-nums">
                       {outOfFuel

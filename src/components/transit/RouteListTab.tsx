@@ -30,11 +30,15 @@ export interface RouteListTabProps {
   selectedTripId: string | null;
   selectedStopLocationId?: string | null;
   followedTripId?: string | null;
+  focusedTripId?: string | null;
   isLoading?: boolean;
   dark?: boolean;
   onSelectRoute: (tripId: string | null) => void;
   onSelectStop?: (stop: TripStop) => void;
   onToggleFollow?: (tripId: string) => void;
+  onStartFixedTrip?: (tripId: string) => void;
+  onPauseVehicle?: (tripId: string) => void;
+  onExitFocusMode?: () => void;
 }
 
 function getGeometry(
@@ -69,11 +73,15 @@ export function RouteListTab({
   selectedTripId,
   selectedStopLocationId = null,
   followedTripId = null,
+  focusedTripId = null,
   isLoading = false,
   dark = false,
   onSelectRoute,
   onSelectStop,
   onToggleFollow,
+  onStartFixedTrip,
+  onPauseVehicle,
+  onExitFocusMode,
 }: RouteListTabProps) {
   const [query, setQuery] = useState("");
   const [region, setRegion] = useState<RouteRegionFilter>("ALL");
@@ -115,10 +123,14 @@ export function RouteListTab({
         simulatedEpochMs={simulatedEpochMs}
         selectedStopLocationId={selectedStopLocationId}
         followedTripId={followedTripId}
+        focusedTripId={focusedTripId}
         dark={dark}
         onBack={() => onSelectRoute(null)}
         onSelectStop={onSelectStop}
         onToggleFollow={onToggleFollow}
+        onStartFixedTrip={onStartFixedTrip}
+        onPauseVehicle={onPauseVehicle}
+        onExitFocusMode={onExitFocusMode}
       />
     );
   }

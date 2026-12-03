@@ -72,6 +72,7 @@ export interface SimulationControllerResult {
   pauseAll: () => void;
   restartAll: () => void;
   startVehicle: (tripId: string) => void;
+  startOnlyVehicle: (tripId: string) => void;
   pauseVehicle: (tripId: string) => void;
   restartVehicle: (tripId: string) => void;
   toggleTrafficJam: (tripId: string, enabled?: boolean) => void;
@@ -612,6 +613,13 @@ export function useSimulationController(): SimulationControllerResult {
     [postToWorker],
   );
 
+  const startOnlyVehicle = useCallback(
+    (tripId: string) => {
+      postToWorker({ type: "START_ONLY_VEHICLE", payload: { tripId } }, true);
+    },
+    [postToWorker],
+  );
+
   const pauseVehicle = useCallback(
     (tripId: string) => {
       postToWorker({ type: "PAUSE_VEHICLE", payload: { tripId } }, true);
@@ -819,6 +827,7 @@ export function useSimulationController(): SimulationControllerResult {
     pauseAll,
     restartAll,
     startVehicle,
+    startOnlyVehicle,
     pauseVehicle,
     restartVehicle,
     toggleTrafficJam,

@@ -356,11 +356,13 @@ function EmbedContent() {
           typeof window.matchMedia === "function" &&
           window.matchMedia("(prefers-reduced-motion: reduce)").matches;
         if (next === "3d") {
-          map.easeTo({
-            pitch: 54,
-            zoom: Math.max(map.getZoom(), 15.2),
-            duration: reducedMotion ? 0 : 650,
-          });
+          if (!followEnabled || !primaryVehicle) {
+            map.easeTo({
+              pitch: 54,
+              zoom: Math.max(map.getZoom(), 15.2),
+              duration: reducedMotion ? 0 : 650,
+            });
+          }
         } else {
           map.easeTo({
             pitch: 0,
@@ -371,7 +373,7 @@ function EmbedContent() {
       }
       return next;
     });
-  }, []);
+  }, [followEnabled, primaryVehicle]);
 
   return (
     <main className="relative h-[100dvh] w-full overflow-hidden">
@@ -415,6 +417,7 @@ function EmbedContent() {
           onCancelFollow={() => setFollowEnabled(false)}
           showPopupOnClick={false}
           hide2DBusBody={is3D}
+          chaseCamera3D={is3D}
         />
       </MapCanvas>
 
@@ -468,7 +471,13 @@ function EmbedContent() {
               <Navigation className="h-4 w-4 text-fpt-orange" strokeWidth={1.75} aria-hidden="true" />
             )}
             <span>
-              {followEnabled && primaryVehicle ? "Đang bám theo xe" : "Bám theo xe"}
+              {followEnabled && primaryVehicle
+                ? is3D
+                  ? "Đang theo xe 3D"
+                  : "Đang theo dõi xe"
+                : is3D
+                  ? "Góc nhìn theo xe"
+                  : "Theo dõi xe"}
             </span>
           </Button>
         </GlassPanel>

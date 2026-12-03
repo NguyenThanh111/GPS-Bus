@@ -474,6 +474,24 @@ export class SimulationEngine {
     }
   }
 
+  public startOnlyVehicle(tripId: string, nowMs = Date.now()): void {
+    for (const id of this.vehicles.keys()) {
+      if (id !== tripId) {
+        this.pauseVehicle(id, nowMs);
+      }
+    }
+
+    const rec = this.vehicles.get(tripId);
+    if (!rec) return;
+
+    if (rec.status === "COMPLETED") {
+      this.restartVehicle(tripId, { autoStart: true, nowMs });
+      return;
+    }
+
+    this.startVehicle(tripId, nowMs);
+  }
+
   public startAll(nowMs = Date.now()): void {
     for (const tripId of this.vehicles.keys()) {
       this.startVehicle(tripId, nowMs);

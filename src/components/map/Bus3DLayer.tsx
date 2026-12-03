@@ -50,6 +50,7 @@ interface SharedBusResources {
   sidePanelGeo: THREE.PlaneGeometry;
   windshieldGeo: THREE.BoxGeometry;
   frontFaceGeo: THREE.PlaneGeometry;
+  rearFaceGeo: THREE.PlaneGeometry;
   rearWindowGeo: THREE.BoxGeometry;
   ledBarGeo: THREE.BoxGeometry;
   bumperGeo: THREE.BoxGeometry;
@@ -75,6 +76,7 @@ interface SharedBusResources {
   sideBrandingLeftMat: THREE.MeshStandardMaterial;
   sideBrandingRightMat: THREE.MeshStandardMaterial;
   frontBrandingMat: THREE.MeshStandardMaterial;
+  rearBrandingMat: THREE.MeshStandardMaterial;
   headlightMat: THREE.MeshStandardMaterial;
   taillightRunningMat: THREE.MeshStandardMaterial;
   taillightBrakingMat: THREE.MeshStandardMaterial;
@@ -325,6 +327,76 @@ function createFrontBrandingTexture(): THREE.CanvasTexture {
   return texture;
 }
 
+function createRearBrandingTexture(): THREE.CanvasTexture {
+  const width = 256;
+  const height = 160;
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext("2d");
+
+  if (ctx) {
+    // Clean Pearl-White coach rear engine hatch
+    ctx.fillStyle = "#f8fafc";
+    ctx.fillRect(0, 0, width, height);
+
+    // Subtle vertical rear panel seams
+    ctx.strokeStyle = "#cbd5e1";
+    ctx.lineWidth = 2;
+    ctx.strokeRect(14, 10, width - 28, height - 20);
+
+    // Vibrant FPT Orange rear band (high visibility for chase camera view)
+    const bandGrad = ctx.createLinearGradient(16, 22, width - 16, 68);
+    bandGrad.addColorStop(0, "#dc2626");
+    bandGrad.addColorStop(0.35, "#f37021");
+    bandGrad.addColorStop(1, "#ea580c");
+    ctx.fillStyle = bandGrad;
+    ctx.fillRect(16, 20, width - 32, 44);
+
+    // Tri-color FPT emblem pill on left + crisp white F-BUS wordmark
+    ctx.fillStyle = "#ffffff";
+    ctx.beginPath();
+    ctx.roundRect(24, 27, 74, 30, 6);
+    ctx.fill();
+    drawFptTriColorLogo(ctx, 29, 31, 18, 22, 4, 4);
+
+    ctx.fillStyle = "#ffffff";
+    ctx.font = '800 26px "Plus Jakarta Sans", system-ui, sans-serif';
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    ctx.fillText("F-BUS", 110, 43);
+
+    // Subtle dark engine vent louvers below orange band
+    ctx.fillStyle = "#475569";
+    ctx.fillRect(36, 76, width - 72, 18);
+    ctx.fillStyle = "#cbd5e1";
+    for (let vy = 80; vy <= 90; vy += 5) {
+      ctx.fillRect(42, vy, width - 84, 2);
+    }
+
+    // Crisp license plate frame centered above rear bumper
+    ctx.fillStyle = "#ffffff";
+    ctx.strokeStyle = "#0f172a";
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.roundRect(74, 108, 108, 34, 5);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = "#0f172a";
+    ctx.font = '800 17px "JetBrains Mono", ui-monospace, monospace';
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText("51B-FBUS", width * 0.5, 126);
+  }
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.anisotropy = 4;
+  texture.needsUpdate = true;
+  return texture;
+}
+
 function createContactShadowTexture(): THREE.CanvasTexture {
   const width = 128;
   const height = 256;
@@ -415,6 +487,7 @@ function createSharedBusResources(): SharedBusResources {
   const sideBrandingLeftTex = createSideBrandingTexture(false);
   const sideBrandingRightTex = createSideBrandingTexture(true);
   const frontBrandingTex = createFrontBrandingTexture();
+  const rearBrandingTex = createRearBrandingTexture();
   const shadowTex = createContactShadowTexture();
 
   const bodyGeo = new THREE.BoxGeometry(BUS_WIDTH_M, BUS_BODY_HEIGHT_M, BUS_LENGTH_M);
@@ -423,6 +496,7 @@ function createSharedBusResources(): SharedBusResources {
   const sidePanelGeo = new THREE.PlaneGeometry(BUS_LENGTH_M - 0.25, BUS_BODY_HEIGHT_M - 0.04);
   const windshieldGeo = new THREE.BoxGeometry(BUS_WIDTH_M - 0.22, 1.18, 0.14);
   const frontFaceGeo = new THREE.PlaneGeometry(BUS_WIDTH_M - 0.14, 1.12);
+  const rearFaceGeo = new THREE.PlaneGeometry(BUS_WIDTH_M - 0.18, 1.16);
   const rearWindowGeo = new THREE.BoxGeometry(BUS_WIDTH_M - 0.36, 0.92, 0.1);
   const ledBarGeo = new THREE.BoxGeometry(BUS_WIDTH_M - 0.45, 0.24, 0.1);
   const bumperGeo = new THREE.BoxGeometry(BUS_WIDTH_M + 0.06, 0.34, 0.18);
@@ -493,6 +567,11 @@ function createSharedBusResources(): SharedBusResources {
     roughness: 0.4,
     metalness: 0.08,
   });
+  const rearBrandingMat = new THREE.MeshStandardMaterial({
+    map: rearBrandingTex,
+    roughness: 0.4,
+    metalness: 0.08,
+  });
   const headlightMat = new THREE.MeshStandardMaterial({
     color: 0xfef9c3,
     emissive: 0xfef08a,
@@ -540,6 +619,7 @@ function createSharedBusResources(): SharedBusResources {
       sidePanelGeo,
       windshieldGeo,
       frontFaceGeo,
+      rearFaceGeo,
       rearWindowGeo,
       ledBarGeo,
       bumperGeo,
@@ -567,6 +647,7 @@ function createSharedBusResources(): SharedBusResources {
       sideBrandingLeftMat,
       sideBrandingRightMat,
       frontBrandingMat,
+      rearBrandingMat,
       headlightMat,
       taillightRunningMat,
       taillightBrakingMat,
@@ -574,13 +655,20 @@ function createSharedBusResources(): SharedBusResources {
       selectedRingMat,
       outOfFuelRingMat,
     ],
-    textures: [sideBrandingLeftTex, sideBrandingRightTex, frontBrandingTex, shadowTex],
+    textures: [
+      sideBrandingLeftTex,
+      sideBrandingRightTex,
+      frontBrandingTex,
+      rearBrandingTex,
+      shadowTex,
+    ],
     bodyGeo,
     lowerSkirtGeo,
     roofStripeGeo,
     sidePanelGeo,
     windshieldGeo,
     frontFaceGeo,
+    rearFaceGeo,
     rearWindowGeo,
     ledBarGeo,
     bumperGeo,
@@ -606,6 +694,7 @@ function createSharedBusResources(): SharedBusResources {
     sideBrandingLeftMat,
     sideBrandingRightMat,
     frontBrandingMat,
+    rearBrandingMat,
     headlightMat,
     taillightRunningMat,
     taillightBrakingMat,
@@ -696,6 +785,10 @@ function buildBusMeshInstance(
   const rearWindowMesh = new THREE.Mesh(res.rearWindowGeo, res.glassMat);
   rearWindowMesh.position.set(0, 2.38, halfL + 0.01);
   group.add(rearWindowMesh);
+
+  const rearFaceMesh = new THREE.Mesh(res.rearFaceGeo, res.rearBrandingMat);
+  rearFaceMesh.position.set(0, 1.32, halfL + 0.025);
+  group.add(rearFaceMesh);
 
   const rearBumperMesh = new THREE.Mesh(res.bumperGeo, res.whiteBodyMat);
   rearBumperMesh.position.set(0, 0.58, halfL + 0.04);
@@ -933,6 +1026,8 @@ export function Bus3DLayer({
           resources.sideBrandingLeftMat.emissiveIntensity = isDark ? 0.35 : 0;
           resources.sideBrandingRightMat.emissive.setHex(isDark ? 0x1e293b : 0x0b1120);
           resources.sideBrandingRightMat.emissiveIntensity = isDark ? 0.35 : 0;
+          resources.rearBrandingMat.emissive.setHex(isDark ? 0x1e293b : 0x0b1120);
+          resources.rearBrandingMat.emissiveIntensity = isDark ? 0.35 : 0;
         }
 
         const zoomScale = computeBusZoomScale(map.getZoom());
