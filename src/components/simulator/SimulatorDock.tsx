@@ -49,6 +49,7 @@ export interface SimulatorDockProps {
   vehicles: readonly VehicleSimState[];
   dataSourceMode: DataSourceMode;
   autoLoop: boolean;
+  autoSchedule?: boolean;
   isLoadingLive: boolean;
   liveError: string | null;
   liveFetchedAtIso: string | null;
@@ -68,6 +69,7 @@ export interface SimulatorDockProps {
   onRestartAll: () => void;
   onJumpRushHour: (period: RushHourPreset) => void;
   onAutoLoopChange: (enabled: boolean) => void;
+  onAutoScheduleChange?: (enabled: boolean) => void;
   onModeChange: (mode: DataSourceMode) => void;
   onStartVehicle: (tripId: string) => void;
   onPauseVehicle: (tripId: string) => void;
@@ -93,6 +95,7 @@ export function SimulatorDock({
   vehicles,
   dataSourceMode,
   autoLoop,
+  autoSchedule = true,
   isLoadingLive,
   liveError,
   liveFetchedAtIso,
@@ -112,6 +115,7 @@ export function SimulatorDock({
   onRestartAll,
   onJumpRushHour,
   onAutoLoopChange,
+  onAutoScheduleChange,
   onModeChange,
   onStartVehicle,
   onPauseVehicle,
@@ -379,6 +383,29 @@ export function SimulatorDock({
                 Live
               </button>
             </div>
+
+            {/* Compact Auto-Schedule DB toggle chip */}
+            {onAutoScheduleChange ? (
+              <button
+                type="button"
+                aria-pressed={autoSchedule}
+                aria-label="Chạy tự động theo lịch DB"
+                title="Chạy tự động theo giờ DB — quá khung giờ tự chạy về bến khởi hành"
+                onClick={() => onAutoScheduleChange(!autoSchedule)}
+                className={`inline-flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center gap-1 rounded-xl border px-1.5 text-[11px] font-semibold transition-colors active:translate-y-[1px] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fpt-orange sm:px-2 ${
+                  autoSchedule
+                    ? isDark
+                      ? "border-[#16a34a]/45 bg-[#16a34a]/20 text-[#4ade80]"
+                      : "border-[#16a34a]/35 bg-[#16a34a]/12 text-[#15803d]"
+                    : isDark
+                      ? "border-glass-border bg-slate-800/70 text-slate-300 hover:text-slate-50"
+                      : "border-whisper-border bg-surface text-muted-slate hover:text-fpt-navy"
+                }`}
+              >
+                <Clock className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+                <span>Lịch</span>
+              </button>
+            ) : null}
 
             {/* Compact Auto-Loop round-trip toggle chip */}
             <button

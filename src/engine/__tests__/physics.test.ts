@@ -24,6 +24,10 @@ import {
   indexPolyline,
   samplePolylineAtKm,
 } from "@/engine/polyline";
+import {
+  buildScheduleWindowsFromDepartures,
+  pickScheduledTripForVehicle,
+} from "@/engine/schedule";
 import { createSimWorkerRuntime } from "@/engine/sim.worker";
 import { getCachedRouteGeometry } from "@/lib/osrm";
 import { formatUtc7Time } from "@/lib/timezone";
@@ -1291,5 +1295,104 @@ describe("physics engine & ETA", () => {
       "FPTU – Suối Tiên – Vinhomes Grand Park",
     );
     expect(buildReturnRouteName("KTX Khu B → FPTU", reversed)).toBe("FPTU → KTX Khu B");
+  });
+
+  it("auto-dispatches buses on DB departure time and automatically returns to origin depot after the operating window", () => {
+    const td03 = loadMockTripInput(2); // NTTD -> MKCNC -> FPTU
+    const returnGeometry = getCachedRouteGeometry("LOC-FPTU>LOC-MKCNC>LOC-NTTD")!;
+    const departureIso = new Date(utc7(2026, 12, 3, 19, 30)).toISOString();
+    const scheduledTrip: ActiveTrip = {
+      ...td03.trip,
+      tripId: "scheduled-td-03",
+      departureTime: departureIso,
+    };
+
+    // Start 1 minute BEFORE scheduled departure (19:29 UTC+7)
+    const engine = new SimulationEngine({
+      initialSimulatedEpochMs: utc7(2026, 12, 3, 19, 29),
+      timeScale: 10,
+      autoLoop: true,
+      autoSchedule: true,
+      enableSpeedVariation: false,
+    });
+    engine.syncActiveTrips([
+      {
+        trip: scheduledTrip,
+        geometry: td03.geometry,
+        returnGeometry,
+        scheduleWindowsUtc7: buildScheduleWindowsFromDepartures([departureIso], 45),
+      },
+    ]);
+
+    // 1. Before 19:30 -> waits IDLE at origin depot (NTTD) with nextDepartureTimeLabel "19:30"
+    const beforeDep = engine.getVehicleState(scheduledTrip.tripId)!;
+    expect(beforeDep.status).toBe("IDLE");
+    expect(beforeDep.progressKm).toBe(0);
+    expect(beforeDep.nextDepartureTimeLabel).toBe("19:30");
+    expect(beforeDep.returningToDepot).toBe(false);
+
+    // 2. Step 70 simulated seconds (28 ticks * 0.25s * 10x) -> crosses 19:30 -> auto-starts WITHOUT startVehicle()!
+    for (let i = 0; i < 28; i += 1) {
+      engine.step(0.25);
+    }
+    const afterDep = engine.getVehicleState(scheduledTrip.tripId)!;
+    expect(afterDep.status).toBe("RUNNING");
+    expect(afterDep.progressKm).toBeGreaterThan(0);
+    expect(afterDep.returningToDepot).toBe(false);
+    expect(afterDep.scheduledWindowLabel).toBe("19:30–20:15");
+
+    // 3. Advance clock past the operating window (20:16 UTC+7) while bus is mid-route
+    engine.setSimulatedEpochMs(utc7(2026, 12, 3, 20, 16));
+    const returningState = engine.getVehicleState(scheduledTrip.tripId)!;
+    expect(returningState.status).toBe("RUNNING");
+    expect(returningState.returningToDepot).toBe(true);
+    expect(returningState.routeCode).toBe("TD-03-OUT");
+    expect(returningState.nextStopName).toBe(THUDUC_STOPS_BY_ID["LOC-NTTD"].name);
+
+    // 4. Step until the bus finishes driving back to its original departure depot (NTTD) and parks
+    let parkedAtDepot = false;
+    for (let i = 0; i < 400; i += 1) {
+      engine.step(0.25);
+      const st = engine.getVehicleState(scheduledTrip.tripId)!;
+      if (st.status === "IDLE") {
+        parkedAtDepot = true;
+        expect(st.returningToDepot).toBe(false);
+        expect(st.routeCode).toBe("TD-03");
+        expect(st.progressKm).toBe(0);
+        expect(
+          haversineKm(
+            st.lat,
+            st.lng,
+            THUDUC_STOPS_BY_ID["LOC-NTTD"].lat,
+            THUDUC_STOPS_BY_ID["LOC-NTTD"].lng,
+          ),
+        ).toBeLessThan(0.2);
+        break;
+      }
+    }
+    expect(parkedAtDepot).toBe(true);
+  });
+
+  it("picks the currently active DB trip slot for a vehicle at simulated time", () => {
+    const base = MOCK_ACTIVE_TRIPS[0];
+    const morningTrip: ActiveTrip = {
+      ...base,
+      tripId: "trip-morning",
+      routeCode: "FB-05-IN",
+      departureTime: new Date(utc7(2026, 12, 4, 6, 45)).toISOString(),
+    };
+    const eveningTrip: ActiveTrip = {
+      ...base,
+      tripId: "trip-evening",
+      routeCode: "FB-05-OUT",
+      departureTime: new Date(utc7(2026, 12, 3, 19, 35)).toISOString(),
+    };
+
+    expect(
+      pickScheduledTripForVehicle([morningTrip, eveningTrip], utc7(2026, 12, 3, 7, 15))?.tripId,
+    ).toBe("trip-morning");
+    expect(
+      pickScheduledTripForVehicle([morningTrip, eveningTrip], utc7(2026, 12, 3, 19, 45))?.tripId,
+    ).toBe("trip-evening");
   });
 });

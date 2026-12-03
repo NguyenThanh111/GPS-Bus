@@ -48,6 +48,9 @@ export interface VehicleSimState extends TelemetryPingPayload {
   lowFuelWarning: boolean; // true when fuelLevelPct < 15 (matches F-BUS lowFuelAlert)
   etaToNextStopSec: number | null;
   updatedAtMs: number;
+  returningToDepot?: boolean;
+  scheduledWindowLabel?: string | null;
+  nextDepartureTimeLabel?: string | null;
 }
 
 export interface TrafficHotspot {

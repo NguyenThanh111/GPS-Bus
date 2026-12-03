@@ -9,6 +9,7 @@ import {
   alignStopsToPolylineVertices,
   haversineKm,
   indexPolyline,
+  projectPointOntoPolylineKm,
   samplePolylineAtKm,
   type IndexedPolyline,
   type PolylineSample,
@@ -20,6 +21,14 @@ import {
   jumpToMorningRushHour,
   jumpToRushHourPreset,
 } from "@/engine/rushHour";
+import {
+  buildScheduleWindowsFromDepartures,
+  computeScheduleWindowMinutes,
+  evaluateScheduleAtEpoch,
+  formatScheduleWindowLabel,
+  formatUtc7MinuteOfDay,
+  type ScheduleWindowUtc7,
+} from "@/engine/schedule";
 import type {
   DataSourceMode,
   RushHourPreset,
@@ -65,6 +74,7 @@ export interface SimulationEngineOptions {
   initialSimulatedEpochMs?: number;
   timeScale?: TimeScale;
   autoLoop?: boolean;
+  autoSchedule?: boolean;
   dataSourceMode?: DataSourceMode;
   hotspots?: readonly TrafficHotspot[];
   enableSpeedVariation?: boolean;
@@ -90,6 +100,10 @@ interface InternalVehicleRecord {
   forwardLeg: VehicleRouteLeg;
   returnLeg: VehicleRouteLeg;
   isReturning: boolean;
+  returningToDepot: boolean;
+  scheduleWindows: ScheduleWindowUtc7[];
+  manualOverride: "PAUSED" | "RUNNING" | null;
+  manualOverrideSlotKey: string | null;
   routeCode: string;
   routeName: string;
   stops: TripStop[];
@@ -320,6 +334,7 @@ export class SimulationEngine {
   private simulatedEpochMs: number;
   private timeScale: TimeScale;
   private autoLoop: boolean;
+  private autoSchedule: boolean;
   private dataSourceMode: DataSourceMode;
 
   constructor(options: SimulationEngineOptions = {}) {
@@ -330,6 +345,7 @@ export class SimulationEngine {
         : Date.now();
     this.timeScale = options.timeScale ?? 1;
     this.autoLoop = options.autoLoop ?? true;
+    this.autoSchedule = options.autoSchedule ?? false;
     this.dataSourceMode = options.dataSourceMode ?? "MOCK";
     this.hotspots = options.hotspots ?? THUDUC_HOTSPOTS;
     this.trafficLights = options.trafficLights ?? THUDUC_TRAFFIC_LIGHTS;
@@ -347,6 +363,10 @@ export class SimulationEngine {
 
   public getAutoLoop(): boolean {
     return this.autoLoop;
+  }
+
+  public getAutoSchedule(): boolean {
+    return this.autoSchedule;
   }
 
   public getDataSourceMode(): DataSourceMode {
@@ -371,6 +391,19 @@ export class SimulationEngine {
     this.autoLoop = enabled;
   }
 
+  public setAutoSchedule(enabled: boolean, nowMs = Date.now()): void {
+    this.autoSchedule = enabled;
+    if (enabled) {
+      this.clearAllManualOverrides();
+      this.evaluateAllSchedules();
+    } else {
+      for (const rec of this.vehicles.values()) {
+        rec.returningToDepot = false;
+      }
+    }
+    this.refreshAllOutputs(nowMs);
+  }
+
   public setDataSourceMode(mode: DataSourceMode): void {
     this.dataSourceMode = mode;
   }
@@ -378,23 +411,31 @@ export class SimulationEngine {
   public setSimulatedEpochMs(epochMs: number, nowMs = Date.now()): void {
     if (!Number.isFinite(epochMs)) return;
     this.simulatedEpochMs = epochMs;
+    this.clearAllManualOverrides();
+    this.evaluateAllSchedules();
     this.refreshAllOutputs(nowMs);
   }
 
   public jumpToMorningRushHour(nowMs = Date.now()): number {
     this.simulatedEpochMs = jumpToMorningRushHour(this.simulatedEpochMs);
+    this.clearAllManualOverrides();
+    this.evaluateAllSchedules();
     this.refreshAllOutputs(nowMs);
     return this.simulatedEpochMs;
   }
 
   public jumpToEveningRushHour(nowMs = Date.now()): number {
     this.simulatedEpochMs = jumpToEveningRushHour(this.simulatedEpochMs);
+    this.clearAllManualOverrides();
+    this.evaluateAllSchedules();
     this.refreshAllOutputs(nowMs);
     return this.simulatedEpochMs;
   }
 
   public jumpToRushHour(period: RushHourPreset, nowMs = Date.now()): number {
     this.simulatedEpochMs = jumpToRushHourPreset(this.simulatedEpochMs, period);
+    this.clearAllManualOverrides();
+    this.evaluateAllSchedules();
     this.refreshAllOutputs(nowMs);
     return this.simulatedEpochMs;
   }
@@ -465,6 +506,149 @@ export class SimulationEngine {
     rec.routeTrafficLights = leg.routeTrafficLights;
   }
 
+  private resolveScheduleWindows(
+    item: WorkerTripInput,
+    forwardLeg: VehicleRouteLeg,
+  ): ScheduleWindowUtc7[] {
+    if (Array.isArray(item.scheduleWindowsUtc7) && item.scheduleWindowsUtc7.length > 0) {
+      return item.scheduleWindowsUtc7.map((w) => ({ ...w }));
+    }
+    const durationMin = computeScheduleWindowMinutes(
+      forwardLeg.indexed.totalDistanceKm,
+      item.trip.avgSpeedKmh,
+      forwardLeg.stops.length,
+    );
+    return buildScheduleWindowsFromDepartures([item.trip.departureTime], durationMin);
+  }
+
+  private getCurrentScheduleSlotKey(rec: InternalVehicleRecord): string {
+    const ev = evaluateScheduleAtEpoch(rec.scheduleWindows, this.simulatedEpochMs);
+    if (ev.activeWindowKey) return ev.activeWindowKey;
+    return ev.nextWindow ? `OFF:${ev.nextWindow.startMin}` : "OFF";
+  }
+
+  private clearAllManualOverrides(): void {
+    for (const rec of this.vehicles.values()) {
+      rec.manualOverride = null;
+      rec.manualOverrideSlotKey = null;
+    }
+  }
+
+  private parkAtOriginDepot(rec: InternalVehicleRecord): void {
+    rec.returningToDepot = false;
+    rec.isReturning = false;
+    this.applyActiveLeg(rec);
+    rec.progressKm = 0;
+    rec.currentStopOrder = rec.stops[0]?.stopOrder ?? 1;
+    rec.remainingDwellSec = 0;
+    rec.status = "IDLE";
+    rec.haltedAtTerminalAfterDwell = false;
+    rec.manualOverride = null;
+    rec.manualOverrideSlotKey = null;
+  }
+
+  private beginReturnToOriginDepot(rec: InternalVehicleRecord): void {
+    const DEPOT_SNAP_TOLERANCE_KM = 0.05;
+
+    if (!rec.isReturning) {
+      if (rec.progressKm <= DEPOT_SNAP_TOLERANCE_KM) {
+        this.parkAtOriginDepot(rec);
+        return;
+      }
+
+      samplePolylineAtKm(rec.forwardLeg.indexed, rec.progressKm, rec.sample);
+      const projected = projectPointOntoPolylineKm(
+        rec.returnLeg.indexed,
+        rec.sample.lat,
+        rec.sample.lng,
+      );
+      const returnStartKm = Math.max(
+        0,
+        Math.min(rec.returnLeg.indexed.totalDistanceKm, projected.progressKm),
+      );
+
+      if (returnStartKm >= rec.returnLeg.indexed.totalDistanceKm - DEPOT_SNAP_TOLERANCE_KM) {
+        this.parkAtOriginDepot(rec);
+        return;
+      }
+
+      rec.isReturning = true;
+      rec.returningToDepot = true;
+      this.applyActiveLeg(rec);
+      rec.progressKm = returnStartKm;
+      rec.currentStopOrder = rec.stops[rec.stops.length - 1]?.stopOrder ?? 1;
+      rec.remainingDwellSec = 0;
+      rec.haltedAtTerminalAfterDwell = false;
+      rec.status = "RUNNING";
+      return;
+    }
+
+    // Already on return leg heading toward origin depot
+    if (rec.progressKm >= rec.returnLeg.indexed.totalDistanceKm - DEPOT_SNAP_TOLERANCE_KM) {
+      this.parkAtOriginDepot(rec);
+      return;
+    }
+
+    rec.returningToDepot = true;
+    rec.currentStopOrder = rec.stops[rec.stops.length - 1]?.stopOrder ?? 1;
+    rec.remainingDwellSec = 0;
+    rec.haltedAtTerminalAfterDwell = false;
+    rec.status = "RUNNING";
+  }
+
+  private evaluateAllSchedules(): void {
+    if (!this.autoSchedule) return;
+    for (const rec of this.vehicles.values()) {
+      this.evaluateVehicleSchedule(rec);
+    }
+  }
+
+  private evaluateVehicleSchedule(rec: InternalVehicleRecord): void {
+    if (!this.autoSchedule || rec.scheduleWindows.length === 0) return;
+
+    const ev = evaluateScheduleAtEpoch(rec.scheduleWindows, this.simulatedEpochMs);
+    const slotKey = ev.activeWindowKey ?? (ev.nextWindow ? `OFF:${ev.nextWindow.startMin}` : "OFF");
+
+    if (rec.manualOverride !== null && rec.manualOverrideSlotKey !== slotKey) {
+      rec.manualOverride = null;
+      rec.manualOverrideSlotKey = null;
+    }
+
+    if (ev.activeWindow !== null) {
+      if (rec.manualOverride === "PAUSED") return;
+
+      if (rec.returningToDepot) {
+        rec.returningToDepot = false;
+      }
+
+      if (rec.status === "IDLE") {
+        rec.status = "RUNNING";
+        rec.currentStopOrder = rec.stops[1]?.stopOrder ?? rec.stops[0]?.stopOrder ?? 1;
+        rec.remainingDwellSec = 0;
+        rec.haltedAtTerminalAfterDwell = false;
+      } else if (rec.status === "COMPLETED") {
+        rec.isReturning = false;
+        this.applyActiveLeg(rec);
+        rec.progressKm = 0;
+        rec.currentStopOrder = rec.stops[1]?.stopOrder ?? rec.stops[0]?.stopOrder ?? 1;
+        rec.remainingDwellSec = 0;
+        rec.haltedAtTerminalAfterDwell = false;
+        rec.status = "RUNNING";
+      }
+      return;
+    }
+
+    // Outside scheduled operating window: return to original departure depot
+    if (rec.manualOverride === "RUNNING") return;
+    if (rec.status === "IDLE" && !rec.isReturning && rec.progressKm <= PROGRESS_EPSILON_KM) {
+      rec.returningToDepot = false;
+      return;
+    }
+    if (rec.returningToDepot) return;
+
+    this.beginReturnToOriginDepot(rec);
+  }
+
   public syncActiveTrips(
     incoming: readonly WorkerTripInput[],
     options: { dataSourceMode?: DataSourceMode; nowMs?: number } = {},
@@ -482,13 +666,15 @@ export class SimulationEngine {
 
       nextIds.add(trip.tripId);
       const { forwardLeg, returnLeg } = this.buildVehicleLegs(item);
+      const scheduleWindows = this.resolveScheduleWindows(item, forwardLeg);
       const existing = this.vehicles.get(trip.tripId);
 
       if (existing) {
-        // Preserve ALL dynamic fields (including round-trip leg direction) across 30s/60s live refreshes
+        // Preserve ALL dynamic fields (including round-trip leg direction & depot return) across 30s/60s live refreshes
         existing.trip = trip;
         existing.forwardLeg = forwardLeg;
         existing.returnLeg = returnLeg;
+        existing.scheduleWindows = scheduleWindows;
         this.applyActiveLeg(existing);
         existing.initialFuelLevelPct = clampFuel(trip.fuelLevelPct);
         existing.progressKm = Math.max(
@@ -517,6 +703,7 @@ export class SimulationEngine {
             ).stopOrder;
           }
         }
+        this.evaluateVehicleSchedule(existing);
         this.refreshVehicleOutput(existing, nowMs);
       } else {
         const firstStopOrder = forwardLeg.stops[0]?.stopOrder ?? 1;
@@ -527,6 +714,10 @@ export class SimulationEngine {
           forwardLeg,
           returnLeg,
           isReturning: false,
+          returningToDepot: false,
+          scheduleWindows,
+          manualOverride: null,
+          manualOverrideSlotKey: null,
           routeCode: forwardLeg.routeCode,
           routeName: forwardLeg.routeName,
           stops: forwardLeg.stops,
@@ -566,6 +757,7 @@ export class SimulationEngine {
             updatedAtMs: nowMs,
           },
         };
+        this.evaluateVehicleSchedule(record);
         this.refreshVehicleOutput(record, nowMs);
         this.vehicles.set(trip.tripId, record);
       }
@@ -582,7 +774,13 @@ export class SimulationEngine {
     const rec = this.vehicles.get(tripId);
     if (!rec) return;
 
+    if (this.autoSchedule) {
+      rec.manualOverride = "RUNNING";
+      rec.manualOverrideSlotKey = this.getCurrentScheduleSlotKey(rec);
+    }
+
     if (rec.status === "IDLE") {
+      rec.returningToDepot = false;
       rec.status = "RUNNING";
       rec.currentStopOrder = rec.stops[1]?.stopOrder ?? rec.stops[0]?.stopOrder ?? 1;
       rec.remainingDwellSec = 0;
@@ -598,6 +796,11 @@ export class SimulationEngine {
   public pauseVehicle(tripId: string, nowMs = Date.now()): void {
     const rec = this.vehicles.get(tripId);
     if (!rec) return;
+
+    if (this.autoSchedule) {
+      rec.manualOverride = "PAUSED";
+      rec.manualOverrideSlotKey = this.getCurrentScheduleSlotKey(rec);
+    }
 
     if (rec.status === "RUNNING" || rec.status === "DWELLING") {
       rec.pausedFromStatus = rec.status;
@@ -676,6 +879,7 @@ export class SimulationEngine {
     const autoStart = options.autoStart ?? true;
 
     rec.isReturning = false;
+    rec.returningToDepot = false;
     this.applyActiveLeg(rec);
     rec.progressKm = 0;
     rec.remainingDwellSec = 0;
@@ -688,9 +892,17 @@ export class SimulationEngine {
     if (autoStart) {
       rec.status = "RUNNING";
       rec.currentStopOrder = rec.stops[1]?.stopOrder ?? rec.stops[0]?.stopOrder ?? 1;
+      if (this.autoSchedule) {
+        rec.manualOverride = "RUNNING";
+        rec.manualOverrideSlotKey = this.getCurrentScheduleSlotKey(rec);
+      }
     } else {
       rec.status = "IDLE";
       rec.currentStopOrder = rec.stops[0]?.stopOrder ?? 1;
+      if (this.autoSchedule) {
+        rec.manualOverride = "PAUSED";
+        rec.manualOverrideSlotKey = this.getCurrentScheduleSlotKey(rec);
+      }
     }
 
     this.refreshVehicleOutput(rec, nowMs);
@@ -782,6 +994,7 @@ export class SimulationEngine {
 
   private stepVehicle(rec: InternalVehicleRecord, dtSimSec: number): void {
     if (dtSimSec <= 0) return;
+    this.evaluateVehicleSchedule(rec);
     if (rec.status === "IDLE" || rec.status === "PAUSED" || rec.status === "COMPLETED") {
       return;
     }
@@ -890,6 +1103,11 @@ export class SimulationEngine {
       rec.internalFuelLevelPct = remainingFuel <= FUEL_ZERO_EPSILON ? 0 : remainingFuel;
 
       const isTerminal = targetStopIndex === rec.stops.length - 1;
+      if (rec.returningToDepot && isTerminal) {
+        this.parkAtOriginDepot(rec);
+        return;
+      }
+
       rec.status = "DWELLING";
       rec.currentStopOrder = targetStop.stopOrder;
       rec.remainingDwellSec = isTerminal ? TERMINAL_DWELL_SEC : INTERMEDIATE_DWELL_SEC;
@@ -1043,6 +1261,16 @@ export class SimulationEngine {
         })
       : null;
 
+    const scheduleEval = evaluateScheduleAtEpoch(rec.scheduleWindows, this.simulatedEpochMs);
+    const scheduledWindowLabel = scheduleEval.activeWindow
+      ? formatScheduleWindowLabel(scheduleEval.activeWindow)
+      : scheduleEval.nextWindow
+        ? formatScheduleWindowLabel(scheduleEval.nextWindow)
+        : null;
+    const nextDepartureTimeLabel = scheduleEval.nextWindow
+      ? formatUtc7MinuteOfDay(scheduleEval.nextWindow.startMin)
+      : null;
+
     rec.output = {
       tripId: rec.trip.tripId,
       vehicleCode: rec.trip.vehicleCode,
@@ -1064,6 +1292,9 @@ export class SimulationEngine {
       lowFuelWarning: formattedFuel < LOW_FUEL_WARNING_THRESHOLD_PCT,
       etaToNextStopSec,
       updatedAtMs: nowMs,
+      returningToDepot: rec.returningToDepot,
+      scheduledWindowLabel,
+      nextDepartureTimeLabel,
     };
   }
 

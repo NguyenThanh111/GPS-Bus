@@ -132,6 +132,10 @@ export function createSimWorkerRuntime(
         engine.setAutoLoop(message.payload.autoLoop);
         emitStateUpdate(nowMs);
         break;
+      case "SET_AUTO_SCHEDULE":
+        engine.setAutoSchedule(message.payload.autoSchedule, nowMs);
+        emitStateUpdate(nowMs);
+        break;
       case "SET_DATA_SOURCE_MODE":
         engine.setDataSourceMode(message.payload.dataSourceMode);
         emitStateUpdate(nowMs);
@@ -198,6 +202,7 @@ if (isDedicatedWorkerScope) {
   const workerSelf = self as unknown as DedicatedWorkerGlobalLike;
   const runtime = createSimWorkerRuntime((message) => workerSelf.postMessage(message), {
     enableTrafficLights: true,
+    autoSchedule: true,
   });
   workerSelf.addEventListener("message", (event) => {
     if (event?.data && typeof event.data === "object" && "type" in event.data) {

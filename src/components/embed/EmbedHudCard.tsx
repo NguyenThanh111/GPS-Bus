@@ -63,6 +63,9 @@ function getEmbedStatusMeta(vehicle: VehicleSimState): {
   if (isVehicleOutOfFuel(vehicle)) {
     return { label: "Hết xăng (0%)", variant: "critical", dotColor: "bg-status-critical" };
   }
+  if (vehicle.returningToDepot) {
+    return { label: "Đang về bến", variant: "warning", dotColor: "bg-status-warning" };
+  }
   switch (vehicle.status) {
     case "RUNNING":
       return isVehicleCongested(vehicle)
@@ -82,7 +85,13 @@ function getEmbedStatusMeta(vehicle: VehicleSimState): {
     case "COMPLETED":
       return { label: "Hoàn thành", variant: "neutral", dotColor: "bg-slate-400" };
     default:
-      return { label: "Chờ xuất bến", variant: "neutral", dotColor: "bg-slate-400" };
+      return {
+        label: vehicle.nextDepartureTimeLabel
+          ? `Chờ ${vehicle.nextDepartureTimeLabel}`
+          : "Chờ xuất bến",
+        variant: "neutral",
+        dotColor: "bg-slate-400",
+      };
   }
 }
 

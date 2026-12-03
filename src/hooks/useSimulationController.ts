@@ -12,7 +12,13 @@ import {
   type PingSchedulerStatus,
 } from "@/engine/pingScheduler";
 import { samplePolylineAtKm } from "@/engine/polyline";
-import { isRushHour } from "@/engine/rushHour";
+import { isRushHour, jumpToRushHourPreset } from "@/engine/rushHour";
+import {
+  buildScheduleWindowsFromDepartures,
+  computeScheduleWindowMinutes,
+  pickScheduledTripForVehicle,
+  type ScheduleWindowUtc7,
+} from "@/engine/schedule";
 import { useFleetEmbedSync } from "@/hooks/useFleetEmbedSync";
 import {
   applyGeometryStopDistances,
@@ -49,6 +55,7 @@ export interface SimulationControllerResult {
   dataSourceMode: DataSourceMode;
   timeScale: TimeScale;
   autoLoop: boolean;
+  autoSchedule: boolean;
   isLoadingLive: boolean;
   liveError: string | null;
   liveFetchedAtIso: string | null;
@@ -67,6 +74,7 @@ export interface SimulationControllerResult {
   setDataSourceMode: (mode: DataSourceMode) => void;
   setTimeScale: (scale: TimeScale) => void;
   setAutoLoop: (enabled: boolean) => void;
+  setAutoSchedule: (enabled: boolean) => void;
   jumpToRushHour: (period: RushHourPreset) => void;
   startAll: () => void;
   startThuDucCluster: () => void;
@@ -174,10 +182,82 @@ function getSyncReturnGeometryForTrip(
   };
 }
 
+const MOCK_DAILY_DEPARTURE_ISOS = [
+  "2026-12-03T23:45:00.000Z", // 06:45 UTC+7
+  "2026-12-03T02:00:00.000Z", // 09:00 UTC+7
+  "2026-12-03T05:00:00.000Z", // 12:00 UTC+7
+  "2026-12-03T07:30:00.000Z", // 14:30 UTC+7
+  "2026-12-03T10:00:00.000Z", // 17:00 UTC+7
+  "2026-12-03T12:30:00.000Z", // 19:30 UTC+7
+] as const;
+
+function resolveScheduleWindowsForTrip(
+  trip: ActiveTrip,
+  forwardGeometry: RouteGeometry,
+  mode: DataSourceMode,
+  allLiveTrips: readonly ActiveTrip[],
+): ScheduleWindowUtc7[] {
+  const durationMin = computeScheduleWindowMinutes(
+    forwardGeometry.totalDistanceKm,
+    trip.avgSpeedKmh,
+    trip.stops.length,
+  );
+
+  if (mode === "MOCK") {
+    return buildScheduleWindowsFromDepartures(MOCK_DAILY_DEPARTURE_ISOS, durationMin);
+  }
+
+  const matchingDepartures: string[] = [];
+  for (const candidate of allLiveTrips) {
+    if (
+      candidate.vehicleCode === trip.vehicleCode &&
+      candidate.routeCode === trip.routeCode
+    ) {
+      matchingDepartures.push(candidate.departureTime);
+    }
+  }
+
+  return buildScheduleWindowsFromDepartures(
+    matchingDepartures.length > 0 ? matchingDepartures : [trip.departureTime],
+    durationMin,
+  );
+}
+
+function resolveScheduledLiveTripsAtEpoch(
+  primaryTrips: readonly ActiveTrip[],
+  allTrips: readonly ActiveTrip[],
+  overridesByVehicleCode: Readonly<Record<string, string>>,
+  simulatedEpochMs: number,
+  useAutoSchedule: boolean,
+): ActiveTrip[] {
+  if (!useAutoSchedule || allTrips.length === 0) {
+    return resolveSelectedLiveTrips(primaryTrips, allTrips, overridesByVehicleCode);
+  }
+
+  const grouped = groupTripsByVehicleCode(allTrips);
+  const allById = new Map<string, ActiveTrip>();
+  for (const trip of allTrips) {
+    allById.set(trip.tripId, trip);
+  }
+
+  return primaryTrips.map((primary) => {
+    const overrideId = overridesByVehicleCode[primary.vehicleCode];
+    if (overrideId) {
+      const candidate = allById.get(overrideId);
+      if (candidate && candidate.vehicleCode === primary.vehicleCode) {
+        return candidate;
+      }
+    }
+    const vehicleTrips = grouped[primary.vehicleCode] ?? [primary];
+    return pickScheduledTripForVehicle(vehicleTrips, simulatedEpochMs) ?? primary;
+  });
+}
+
 function buildWorkerTripInput(
   trip: ActiveTrip,
   geometry: RouteGeometry,
   returnGeometry?: RouteGeometry,
+  scheduleWindowsUtc7?: ScheduleWindowUtc7[],
 ): WorkerTripInput {
   return {
     trip: {
@@ -186,6 +266,9 @@ function buildWorkerTripInput(
     },
     geometry,
     ...(returnGeometry ? { returnGeometry } : {}),
+    ...(scheduleWindowsUtc7 && scheduleWindowsUtc7.length > 0
+      ? { scheduleWindowsUtc7 }
+      : {}),
   };
 }
 
@@ -262,6 +345,7 @@ export function useSimulationController(): SimulationControllerResult {
   const [dataSourceMode, setDataSourceModeState] = useState<DataSourceMode>("MOCK");
   const [timeScale, setTimeScaleState] = useState<TimeScale>(1);
   const [autoLoop, setAutoLoopState] = useState<boolean>(true);
+  const [autoSchedule, setAutoScheduleState] = useState<boolean>(true);
 
   const [isLoadingLive, setIsLoadingLive] = useState<boolean>(false);
   const [liveError, setLiveError] = useState<string | null>(null);
@@ -297,6 +381,8 @@ export function useSimulationController(): SimulationControllerResult {
   timeScaleRef.current = timeScale;
   const autoLoopRef = useRef<boolean>(autoLoop);
   autoLoopRef.current = autoLoop;
+  const autoScheduleRef = useRef<boolean>(autoSchedule);
+  autoScheduleRef.current = autoSchedule;
   const activeTripsRef = useRef<readonly ActiveTrip[]>(activeTrips);
   activeTripsRef.current = activeTrips;
   const primaryLiveTripsRef = useRef<ActiveTrip[]>(primaryLiveTrips);
@@ -395,7 +481,13 @@ export function useSimulationController(): SimulationControllerResult {
           }
         }
 
-        inputs.push(buildWorkerTripInput(trip, forwardGeometry, returnGeometry));
+        const scheduleWindows = resolveScheduleWindowsForTrip(
+          trip,
+          forwardGeometry,
+          mode,
+          allLiveTripsRef.current,
+        );
+        inputs.push(buildWorkerTripInput(trip, forwardGeometry, returnGeometry, scheduleWindows));
       }
 
       mergeGeometries(geomUpdates);
@@ -456,7 +548,13 @@ export function useSimulationController(): SimulationControllerResult {
               upgradedReturnByTripId.get(trip.tripId) ??
               routeGeometriesRef.current.get(reverseKey) ??
               getSyncReturnGeometryForTrip(trip.stops, forwardGeom).geometry;
-            return buildWorkerTripInput(trip, forwardGeom, returnGeom);
+            const scheduleWindows = resolveScheduleWindowsForTrip(
+              trip,
+              forwardGeom,
+              mode,
+              allLiveTripsRef.current,
+            );
+            return buildWorkerTripInput(trip, forwardGeom, returnGeom, scheduleWindows);
           });
 
           postToWorker(
@@ -496,10 +594,14 @@ export function useSimulationController(): SimulationControllerResult {
       }
       mergeGeometries(preGeomUpdates);
 
-      const effectiveTrips = resolveSelectedLiveTrips(
+      const parsedSimMs = Date.parse(snapshotRef.current.simulatedTimeIso);
+      const effectiveSimMs = Number.isFinite(parsedSimMs) ? parsedSimMs : Date.now();
+      const effectiveTrips = resolveScheduledLiveTripsAtEpoch(
         payload.trips,
         payload.allTrips,
         liveOverridesRef.current,
+        effectiveSimMs,
+        autoScheduleRef.current,
       );
       syncTripsToWorker(effectiveTrips, "LIVE", true);
     },
@@ -591,6 +693,10 @@ export function useSimulationController(): SimulationControllerResult {
       type: "SET_AUTO_LOOP",
       payload: { autoLoop: autoLoopRef.current },
     } satisfies WorkerInMessage);
+    worker.postMessage({
+      type: "SET_AUTO_SCHEDULE",
+      payload: { autoSchedule: autoScheduleRef.current },
+    } satisfies WorkerInMessage);
 
     const seedTrips = activeTripsRef.current;
     const seedInputs = seedTrips.map((trip) => {
@@ -602,7 +708,13 @@ export function useSimulationController(): SimulationControllerResult {
       const returnGeom =
         routeGeometriesRef.current.get(reverseKey) ??
         getSyncReturnGeometryForTrip(trip.stops, geom).geometry;
-      return buildWorkerTripInput(trip, geom, returnGeom);
+      const scheduleWindows = resolveScheduleWindowsForTrip(
+        trip,
+        geom,
+        modeRef.current,
+        allLiveTripsRef.current,
+      );
+      return buildWorkerTripInput(trip, geom, returnGeom, scheduleWindows);
     });
     pendingImmediatePublishRef.current = true;
     worker.postMessage({
@@ -684,11 +796,40 @@ export function useSimulationController(): SimulationControllerResult {
     [postToWorker],
   );
 
-  const jumpToRushHour = useCallback(
-    (period: RushHourPreset) => {
-      postToWorker({ type: "JUMP_RUSH_HOUR", payload: { period } }, true);
+  const setAutoSchedule = useCallback(
+    (enabled: boolean) => {
+      autoScheduleRef.current = enabled;
+      setAutoScheduleState(enabled);
+      postToWorker({ type: "SET_AUTO_SCHEDULE", payload: { autoSchedule: enabled } }, true);
     },
     [postToWorker],
+  );
+
+  const jumpToRushHour = useCallback(
+    (period: RushHourPreset) => {
+      if (
+        modeRef.current === "LIVE" &&
+        autoScheduleRef.current &&
+        primaryLiveTripsRef.current.length > 0 &&
+        allLiveTripsRef.current.length > 0
+      ) {
+        const parsedCurrent = Date.parse(snapshotRef.current.simulatedTimeIso);
+        const baseMs = Number.isFinite(parsedCurrent) ? parsedCurrent : Date.now();
+        const targetEpochMs = jumpToRushHourPreset(baseMs, period);
+        liveOverridesRef.current = {};
+        setLiveTripOverrides({});
+        const scheduledTrips = resolveScheduledLiveTripsAtEpoch(
+          primaryLiveTripsRef.current,
+          allLiveTripsRef.current,
+          {},
+          targetEpochMs,
+          true,
+        );
+        syncTripsToWorker(scheduledTrips, "LIVE", false);
+      }
+      postToWorker({ type: "JUMP_RUSH_HOUR", payload: { period } }, true);
+    },
+    [postToWorker, syncTripsToWorker],
   );
 
   const startAll = useCallback(() => {
@@ -937,6 +1078,7 @@ export function useSimulationController(): SimulationControllerResult {
     dataSourceMode,
     timeScale,
     autoLoop,
+    autoSchedule,
     isLoadingLive,
     liveError,
     liveFetchedAtIso,
@@ -955,6 +1097,7 @@ export function useSimulationController(): SimulationControllerResult {
     setDataSourceMode,
     setTimeScale,
     setAutoLoop,
+    setAutoSchedule,
     jumpToRushHour,
     startAll,
     startThuDucCluster,
