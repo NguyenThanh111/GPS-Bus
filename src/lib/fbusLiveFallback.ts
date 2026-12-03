@@ -1,4 +1,9 @@
 import { buildRouteKey } from "@/data/thuduc-stops";
+import {
+  FPTU_DEPOT_HEADING_DEG,
+  FPTU_DEPOT_LAT,
+  FPTU_DEPOT_LNG,
+} from "@/engine/depot";
 import { calculateEtaToStop } from "@/engine/eta";
 import {
   haversineKm,
@@ -233,11 +238,27 @@ export function buildFleetSnapshotFromFbusPayload(
 
     const firstStop = alignedStops[0];
     const lastStop = alignedStops[alignedStops.length - 1];
-    const lat = hasLive && rawLat !== null ? rawLat : firstStop.lat;
-    const lng = hasLive && rawLng !== null ? rawLng : firstStop.lng;
+    const campusStop = alignedStops.find((s) => s.kind === "CAMPUS") ?? null;
+    const depotLat = campusStop?.lat ?? FPTU_DEPOT_LAT;
+    const depotLng = campusStop?.lng ?? FPTU_DEPOT_LNG;
+
+    // When backend marks a trip non-live (DEPOT_IDLE), preserve its depot coordinates (e.g. FPTU Campus
+    // 10.8411, 106.8099 from F-BUS c5ccbef) instead of overwriting with the outer origin stop.
+    // Only fall back to FPTU depot anchor if coordinates are missing or stale mid-route telemetry was dropped.
+    const backendMarkedNonLive = raw?.hasLiveTelemetry !== true;
+    const lat =
+      (hasLive || backendMarkedNonLive) && rawLat !== null
+        ? rawLat
+        : depotLat;
+    const lng =
+      (hasLive || backendMarkedNonLive) && rawLng !== null
+        ? rawLng
+        : depotLng;
     const fuelLevelPct = Math.max(0, Math.min(100, rawFuel ?? trip.fuelLevelPct));
     const headingDeg =
-      hasLive && rawHeading !== null ? ((Math.round(rawHeading) % 360) + 360) % 360 : 0;
+      hasLive && rawHeading !== null
+        ? ((Math.round(rawHeading) % 360) + 360) % 360
+        : FPTU_DEPOT_HEADING_DEG;
 
     // Resolve progressKm strictly in OSRM polyline arc-length space (never clamped to shorter DB distance)
     let progressKm = 0;
