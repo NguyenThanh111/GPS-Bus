@@ -278,6 +278,7 @@ export function useSimulationController(): SimulationControllerResult {
   routeGeometriesRef.current = routeGeometries;
 
   const syncGenRef = useRef<number>(0);
+  const autoLiveBootstrapRef = useRef<boolean>(true);
   const lastBroadcastAtRef = useRef<number>(0);
   const pendingImmediatePublishRef = useRef<boolean>(false);
   const resolvingRouteKeysRef = useRef<Set<string>>(new Set());
@@ -440,11 +441,22 @@ export function useSimulationController(): SimulationControllerResult {
         setSchedulerStatus(status);
       },
       onTripsSynced: (payload) => {
+        autoLiveBootstrapRef.current = false;
         handleLiveTripsSynced(payload);
       },
       onSyncError: (error) => {
         if (modeRef.current !== "LIVE") return;
         setIsLoadingLive(false);
+        if (autoLiveBootstrapRef.current && primaryLiveTripsRef.current.length === 0) {
+          // Graceful fallback to MOCK if backend is asleep/offline on initial page load
+          autoLiveBootstrapRef.current = false;
+          modeRef.current = "MOCK";
+          setDataSourceModeState("MOCK");
+          scheduler.setMode("MOCK");
+          setLiveError(null);
+          syncTripsToWorker(MOCK_ACTIVE_TRIPS, "MOCK", true);
+          return;
+        }
         setLiveError(error);
       },
     });
@@ -527,11 +539,14 @@ export function useSimulationController(): SimulationControllerResult {
         schedulerRef.current = null;
       }
     };
-  }, [handleLiveTripsSynced]);
+  }, [handleLiveTripsSynced, syncTripsToWorker]);
 
   const setDataSourceMode = useCallback(
     (nextMode: DataSourceMode) => {
       if (nextMode === modeRef.current) return;
+      if (nextMode === "MOCK") {
+        autoLiveBootstrapRef.current = false;
+      }
 
       modeRef.current = nextMode;
       setDataSourceModeState(nextMode);
@@ -557,6 +572,14 @@ export function useSimulationController(): SimulationControllerResult {
     },
     [syncTripsToWorker],
   );
+
+  // Automatically prefer LIVE F-BUS fleet on startup (with automatic MOCK fallback on sync error)
+  useEffect(() => {
+    if (!autoLiveBootstrapRef.current) return;
+    if (modeRef.current === "MOCK") {
+      setDataSourceMode("LIVE");
+    }
+  }, [setDataSourceMode]);
 
   const setTimeScale = useCallback(
     (scale: TimeScale) => {
