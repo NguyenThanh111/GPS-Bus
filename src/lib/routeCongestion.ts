@@ -7,7 +7,6 @@ import {
   type IndexedPolyline,
   type PolylineSample,
 } from "@/engine/polyline";
-import { isVehicleCongested } from "@/lib/routePlanner";
 import type { TrafficHotspot, VehicleSimState } from "@/types/telemetry";
 import type { LngLatTuple } from "@/types/transit";
 
@@ -364,15 +363,13 @@ function resolveVehicleProgressOnPolylineKm(
 }
 
 function shouldHighlightVehicleCongestion(vehicle: VehicleSimState): boolean {
-  return (
-    (vehicle.manualTrafficJam && vehicle.status !== "COMPLETED") ||
-    isVehicleCongested(vehicle)
-  );
+  // Only draw the red Google Maps traffic line when the operator explicitly toggles "Kẹt xe"
+  return Boolean(vehicle.manualTrafficJam && vehicle.status !== "COMPLETED");
 }
 
 /**
- * Builds GeoJSON LineString segments representing congested road sections across all
- * routes, combining rush-hour hotspot intersections and per-vehicle jam corridors.
+ * Builds GeoJSON LineString segments representing congested road sections across routes.
+ * Strictly triggered by explicit manual "Kẹt xe" toggles (never painted red by default).
  */
 export function buildCongestedRouteFeatures(
   input: BuildCongestedRouteFeaturesInput,
@@ -380,8 +377,6 @@ export function buildCongestedRouteFeatures(
   const {
     routes,
     vehicles = [],
-    isRushHour = false,
-    hotspots = THUDUC_HOTSPOTS,
     selectedTripId = null,
   } = input;
 
@@ -398,7 +393,7 @@ export function buildCongestedRouteFeatures(
     }
   }
 
-  if (!isRushHour && congestedVehiclesByTripId.size === 0) {
+  if (congestedVehiclesByTripId.size === 0) {
     return { type: "FeatureCollection", features: [] };
   }
 
@@ -407,7 +402,7 @@ export function buildCongestedRouteFeatures(
   for (let r = 0; r < routes.length; r += 1) {
     const route = routes[r];
     const tripVehicles = congestedVehiclesByTripId.get(route.tripId);
-    if (!isRushHour && (!tripVehicles || tripVehicles.length === 0)) {
+    if (!tripVehicles || tripVehicles.length === 0) {
       continue;
     }
 
@@ -415,23 +410,13 @@ export function buildCongestedRouteFeatures(
     if (!indexed || indexed.totalDistanceKm <= 0) continue;
 
     const rawIntervals: KmInterval[] = [];
-
-    if (isRushHour && hotspots.length > 0) {
-      const hotspotIntervals = computeHotspotKmIntervals(indexed, hotspots);
-      for (let h = 0; h < hotspotIntervals.length; h += 1) {
-        rawIntervals.push(hotspotIntervals[h]);
-      }
-    }
-
-    if (tripVehicles) {
-      const totalKm = indexed.totalDistanceKm;
-      for (let v = 0; v < tripVehicles.length; v += 1) {
-        const clampedProgress = resolveVehicleProgressOnPolylineKm(tripVehicles[v], indexed);
-        rawIntervals.push({
-          startKm: Math.max(0, clampedProgress - VEHICLE_JAM_BEHIND_KM),
-          endKm: Math.min(totalKm, clampedProgress + VEHICLE_JAM_AHEAD_KM),
-        });
-      }
+    const totalKm = indexed.totalDistanceKm;
+    for (let v = 0; v < tripVehicles.length; v += 1) {
+      const clampedProgress = resolveVehicleProgressOnPolylineKm(tripVehicles[v], indexed);
+      rawIntervals.push({
+        startKm: Math.max(0, clampedProgress - VEHICLE_JAM_BEHIND_KM),
+        endKm: Math.min(totalKm, clampedProgress + VEHICLE_JAM_AHEAD_KM),
+      });
     }
 
     if (rawIntervals.length === 0) continue;

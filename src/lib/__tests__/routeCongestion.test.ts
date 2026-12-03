@@ -294,71 +294,83 @@ describe("routeCongestion", () => {
       expect(completedFc.features).toEqual([]);
     });
 
-    it("combines and merges rush-hour hotspots across TD-01..03 and sets isSelected correctly", () => {
+    it("emits 0 red line segments by default even during rush hour when Kẹt xe is not clicked", () => {
       const routes = loadMockRoutes();
       const fc = buildCongestedRouteFeatures({
         routes,
-        vehicles: [],
+        vehicles: [
+          createTestVehicle({
+            tripId: "mock-trip-td-01",
+            status: "RUNNING",
+            speedKmh: 8.0,
+            inRushHourHotspotId: "HS-XLHN-ST",
+            manualTrafficJam: false,
+          }),
+          createTestVehicle({
+            tripId: "mock-trip-td-02",
+            status: "IDLE",
+            speedKmh: 0,
+            manualTrafficJam: false,
+          }),
+        ],
         isRushHour: true,
         hotspots: THUDUC_HOTSPOTS,
         selectedTripId: "mock-trip-td-02",
       });
 
-      const tripIds = new Set(fc.features.map((f) => f.properties.tripId));
-      expect(tripIds.has("mock-trip-td-01")).toBe(true);
-      expect(tripIds.has("mock-trip-td-02")).toBe(true);
-      expect(tripIds.has("mock-trip-td-03")).toBe(true);
-
-      for (const feature of fc.features) {
-        expect(feature.geometry.type).toBe("LineString");
-        expect(feature.geometry.coordinates.length).toBeGreaterThanOrEqual(2);
-        expect(feature.properties.isSelected).toBe(
-          feature.properties.tripId === "mock-trip-td-02",
-        );
-      }
+      expect(fc.features).toEqual([]);
     });
 
-    it("merges overlapping hotspot and vehicle jam intervals on the same route without duplicating geometry", () => {
-      const coords: LngLatTuple[] = [
-        [106.8, 10.85],
-        [106.83, 10.85], // ~3.28 km East
-      ];
-      const hotspot: TrafficHotspot[] = [
-        {
-          id: "HS-MID",
-          name: "Mid",
-          lat: 10.85,
-          lng: 106.815,
-          radiusMeters: 500,
-          congestedSpeedKmh: 8,
-        },
-      ];
+    it("draws red line segment strictly on the route with manual Kẹt xe active and clears it when toggled off", () => {
+      const routes = loadMockRoutes();
+      const td02 = routes[1];
 
-      const fc = buildCongestedRouteFeatures({
-        routes: [{ tripId: "trip-merge", coordinates: coords }],
+      const jammedFc = buildCongestedRouteFeatures({
+        routes,
         vehicles: [
           createTestVehicle({
-            tripId: "trip-merge",
+            tripId: td02.tripId,
             status: "RUNNING",
-            progressKm: 1.8, // overlaps [1.14..2.14] hotspot and extends to 2.40
+            speedKmh: 8.0,
+            progressKm: 2.0,
             manualTrafficJam: true,
           }),
         ],
         isRushHour: true,
-        hotspots: hotspot,
-        selectedTripId: "trip-merge",
+        hotspots: THUDUC_HOTSPOTS,
+        selectedTripId: td02.tripId,
       });
 
-      expect(fc.features).toHaveLength(1);
-      const segLen = indexPolyline(fc.features[0].geometry.coordinates as LngLatTuple[]).totalDistanceKm;
-      expect(segLen).toBeGreaterThan(1.2);
+      expect(jammedFc.features).toHaveLength(1);
+      expect(jammedFc.features[0].properties).toEqual({
+        tripId: td02.tripId,
+        isSelected: true,
+      });
+
+      const clearedFc = buildCongestedRouteFeatures({
+        routes,
+        vehicles: [
+          createTestVehicle({
+            tripId: td02.tripId,
+            status: "RUNNING",
+            speedKmh: 38.0,
+            progressKm: 2.0,
+            manualTrafficJam: false,
+          }),
+        ],
+        isRushHour: true,
+        hotspots: THUDUC_HOTSPOTS,
+        selectedTripId: td02.tripId,
+      });
+
+      expect(clearedFc.features).toEqual([]);
     });
 
-    it("highlights slow RUNNING vehicle (< 12 km/h) outside rush hour, but ignores out-of-fuel vehicles without manual jam", () => {
+    it("ignores slow or out-of-fuel vehicles when manualTrafficJam is false", () => {
       const routes = loadMockRoutes();
       const td01 = routes[0];
 
-      const slowFc = buildCongestedRouteFeatures({
+      const fc = buildCongestedRouteFeatures({
         routes: [td01],
         vehicles: [
           createTestVehicle({
@@ -368,14 +380,6 @@ describe("routeCongestion", () => {
             progressKm: 1.5,
             manualTrafficJam: false,
           }),
-        ],
-        isRushHour: false,
-      });
-      expect(slowFc.features).toHaveLength(1);
-
-      const outOfFuelFc = buildCongestedRouteFeatures({
-        routes: [td01],
-        vehicles: [
           createTestVehicle({
             tripId: td01.tripId,
             status: "RUNNING",
@@ -387,7 +391,7 @@ describe("routeCongestion", () => {
         ],
         isRushHour: false,
       });
-      expect(outOfFuelFc.features).toEqual([]);
+      expect(fc.features).toEqual([]);
     });
 
     it("rescales vehicle jam position when fallback straight-line polyline is shorter than vehicle OSRM totalDistanceKm", () => {
