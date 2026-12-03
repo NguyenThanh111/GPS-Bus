@@ -198,7 +198,6 @@ if (isDedicatedWorkerScope) {
   const workerSelf = self as unknown as DedicatedWorkerGlobalLike;
   const runtime = createSimWorkerRuntime((message) => workerSelf.postMessage(message), {
     enableTrafficLights: true,
-    enableVehicleSpacing: true,
   });
   workerSelf.addEventListener("message", (event) => {
     if (event?.data && typeof event.data === "object" && "type" in event.data) {
