@@ -71,6 +71,16 @@ export function computeStudioFleetCounts(
   };
 }
 
+export function shouldSyncAccordionToSelectedTrip(params: {
+  selectedTripId: string | null;
+  lastSyncedSelectedTripId: string | null;
+  availableVehicles: readonly Pick<VehicleSimState, "tripId">[];
+}): boolean {
+  if (!params.selectedTripId) return false;
+  if (params.selectedTripId === params.lastSyncedSelectedTripId) return false;
+  return params.availableVehicles.some((vehicle) => vehicle.tripId === params.selectedTripId);
+}
+
 export function resolveExpandedVehicleTripId(
   vehicles: readonly Pick<VehicleSimState, "tripId">[],
   currentExpandedTripId: string | null,

@@ -150,16 +150,26 @@ export function VehicleControlCard({
       ) : null}
 
       {/* Always-visible compact instrument row (ZERO nested bordered boxes) */}
-      <div className="flex items-center gap-1.5">
+      <div className="relative">
         <button
           type="button"
           onClick={handleRowTrigger}
           aria-expanded={isExpanded}
           aria-controls={`vehicle-drawer-${vehicle.tripId}`}
-          className="group min-h-[44px] min-w-0 flex-1 cursor-pointer rounded-lg py-1 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fpt-orange"
+          className="group block min-h-[44px] w-full cursor-pointer rounded-lg py-1 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fpt-orange"
         >
-          {/* Line 1: Route badge + Vehicle code + Status badge */}
-          <div className="flex flex-wrap items-center gap-1.5">
+          {/* Line 1: Route badge + Vehicle code + Status badge (leaves space on right for 44x44 actions) */}
+          <div
+            className={`flex min-h-[36px] flex-wrap items-center gap-1.5 ${
+              outOfFuel
+                ? onToggleExpand
+                  ? "pr-[144px]"
+                  : "pr-[98px]"
+                : onToggleExpand
+                  ? "pr-[92px]"
+                  : "pr-[48px]"
+            }`}
+          >
             <Badge
               variant="orange"
               dark={dark}
@@ -197,9 +207,9 @@ export function VehicleControlCard({
             ) : null}
           </div>
 
-          {/* Line 2: Inline monospace telemetry strip (speed · 40px fuel bar + % · stop + ETA) */}
+          {/* Line 2: Full-width inline monospace telemetry strip (speed · 40px fuel bar + % · stop + ETA) */}
           <div
-            className={`mt-1 flex items-center gap-1.5 font-mono text-[11px] leading-4 tabular-nums ${mutedTextClass}`}
+            className={`mt-1.5 flex items-center gap-1.5 font-mono text-[11px] leading-4 tabular-nums ${mutedTextClass}`}
           >
             <span
               className={`shrink-0 font-semibold ${
@@ -261,7 +271,7 @@ export function VehicleControlCard({
         </button>
 
         {/* Right direct 44x44 controls */}
-        <div className="flex shrink-0 items-center gap-0.5">
+        <div className="absolute right-0 top-0 flex shrink-0 items-center gap-0.5">
           {outOfFuel ? (
             <Button
               variant="danger"
@@ -293,7 +303,11 @@ export function VehicleControlCard({
               onClick={() => onStart(vehicle.tripId)}
               aria-label={`Chạy xe ${vehicle.vehicleCode}`}
               title={`Chạy xe ${vehicle.vehicleCode}`}
-              className="text-fpt-orange hover:text-fpt-orange-hover"
+              className={
+                dark
+                  ? "text-[#fb923c] hover:text-fpt-orange"
+                  : "text-[#c2410c] hover:text-fpt-orange-hover"
+              }
             >
               <Play className="h-4 w-4" strokeWidth={2} aria-hidden="true" />
             </Button>
@@ -367,29 +381,18 @@ export function VehicleControlCard({
             </span>
           </div>
 
-          {/* Out-of-fuel halt alert inside drawer */}
+          {/* Out-of-fuel halt notice inside drawer (primary recovery CTA highlighted in grid below) */}
           {outOfFuel ? (
             <div
               role="alert"
-              className={`flex flex-wrap items-center justify-between gap-2 border-y py-2 text-xs ${
+              className={`flex items-center gap-1.5 border-y py-1.5 text-xs font-semibold ${
                 dark
                   ? "border-[#dc2626]/40 bg-[#dc2626]/12 -mx-3.5 px-3.5"
                   : "border-[#dc2626]/25 bg-[#dc2626]/8 -mx-3.5 px-3.5"
-              }`}
+              } ${criticalTextClass}`}
             >
-              <span className={`flex items-center gap-1.5 font-semibold ${criticalTextClass}`}>
-                <AlertTriangle className="h-4 w-4 shrink-0" strokeWidth={1.75} aria-hidden="true" />
-                <span>Hết xăng (0%) — Xe đã dừng hẳn</span>
-              </span>
-              <Button
-                variant="primary"
-                size="sm"
-                dark={dark}
-                onClick={() => onRefuelFull(vehicle.tripId)}
-              >
-                <Fuel className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
-                Đổ đầy 100%
-              </Button>
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+              <span>Hết xăng (0%) — Xe đã dừng hẳn. Bấm Đổ đầy 100% để khôi phục.</span>
             </div>
           ) : null}
 
@@ -419,14 +422,18 @@ export function VehicleControlCard({
             </Button>
 
             <Button
-              variant="secondary"
+              variant={outOfFuel ? "primary" : "secondary"}
               size="sm"
               dark={dark}
               onClick={() => onRefuelFull(vehicle.tripId)}
             >
               <Fuel
                 className={`h-3.5 w-3.5 shrink-0 ${
-                  dark ? "text-[#4ade80]" : "text-[#15803d]"
+                  outOfFuel
+                    ? "text-white"
+                    : dark
+                      ? "text-[#4ade80]"
+                      : "text-[#15803d]"
                 }`}
                 strokeWidth={1.75}
                 aria-hidden="true"
