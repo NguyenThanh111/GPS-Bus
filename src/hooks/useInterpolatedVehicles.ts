@@ -9,10 +9,6 @@ import {
   type IndexedPolyline,
   type PolylineSample,
 } from "@/engine/polyline";
-import {
-  computeVisualBusSpacingMeters,
-  separateOverlappingVehicles,
-} from "@/lib/vehicleSpacing";
 import type { VehicleSimState } from "@/types/telemetry";
 import type { RouteGeometry } from "@/types/transit";
 
@@ -133,13 +129,6 @@ export interface UseInterpolatedVehiclesOptions {
 export interface VehicleMotionChannel {
   subscribe: (listener: (vehicles: readonly InterpolatedVehicle[]) => void) => () => void;
   getLatest: () => readonly InterpolatedVehicle[];
-  /** Re-applies zoom-aware visual queue separation to the latest frame (e.g. during map zoom). */
-  reemitLatest: () => void;
-}
-
-export interface UseVehicleMotionChannelOptions {
-  /** Returns current map zoom so visual 3D bus queue spacing matches Bus3DLayer zoom scale. */
-  getZoom?: () => number;
 }
 
 export function normalizeAngle360(deg: number): number {
@@ -510,37 +499,20 @@ export function useInterpolatedVehicles(
 
 /**
  * Runs a single shared 60fps interpolation loop for all map layers (Bus3DLayer + BusMarkerLayer)
- * with zoom-aware road-locked queue separation so 3D coaches, DOM pills, and the 3D chase camera
- * advance in lockstep on the exact same rAF frame without visual bus overlap.
+ * so 3D meshes, DOM pills, and the 3D chase camera advance in lockstep on the exact same rAF frame.
  */
 export function useVehicleMotionChannel(
   vehicles: readonly VehicleSimState[],
   routeGeometries?: ReadonlyMap<string, RouteGeometry>,
-  options: UseVehicleMotionChannelOptions = {},
 ): VehicleMotionChannel {
   const listenersRef = useRef<Set<(frame: readonly InterpolatedVehicle[]) => void>>(new Set());
-  const rawLatestRef = useRef<readonly InterpolatedVehicle[]>([]);
-  const separatedLatestRef = useRef<readonly InterpolatedVehicle[]>([]);
-  const routeGeometriesRef = useRef(routeGeometries);
-  routeGeometriesRef.current = routeGeometries;
-  const getZoomRef = useRef(options.getZoom);
-  getZoomRef.current = options.getZoom;
-
-  const emitSeparated = useRef((rawFrame: readonly InterpolatedVehicle[]) => {
-    const zoom = getZoomRef.current?.() ?? 16.5;
-    const separated = separateOverlappingVehicles(rawFrame, {
-      routeGeometries: routeGeometriesRef.current,
-      minSpacingMeters: computeVisualBusSpacingMeters(zoom),
-    });
-    separatedLatestRef.current = separated;
-    for (const listener of listenersRef.current) {
-      listener(separated);
-    }
-  }).current;
+  const latestRef = useRef<readonly InterpolatedVehicle[]>([]);
 
   const handleFrame = useRef((frame: readonly InterpolatedVehicle[]) => {
-    rawLatestRef.current = frame;
-    emitSeparated(frame);
+    latestRef.current = frame;
+    for (const listener of listenersRef.current) {
+      listener(frame);
+    }
   }).current;
 
   useInterpolatedVehicles(vehicles, {
@@ -553,20 +525,15 @@ export function useVehicleMotionChannel(
     () => ({
       subscribe: (listener) => {
         listenersRef.current.add(listener);
-        if (separatedLatestRef.current.length > 0) {
-          listener(separatedLatestRef.current);
+        if (latestRef.current.length > 0) {
+          listener(latestRef.current);
         }
         return () => {
           listenersRef.current.delete(listener);
         };
       },
-      getLatest: () => separatedLatestRef.current,
-      reemitLatest: () => {
-        if (rawLatestRef.current.length > 0) {
-          emitSeparated(rawLatestRef.current);
-        }
-      },
+      getLatest: () => latestRef.current,
     }),
-    [emitSeparated],
+    [],
   );
 }

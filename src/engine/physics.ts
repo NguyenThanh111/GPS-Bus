@@ -61,14 +61,6 @@ const TRAFFIC_LIGHT_STOP_LINE_OFFSET_KM = 0.01; // 10m stop-bar clamp for fast 1
 const TRAFFIC_LIGHT_CORRIDOR_TOLERANCE_KM = 0.045; // 45m corridor width across multi-lane avenues
 const TRAFFIC_LIGHT_PASSED_EPSILON_KM = 1e-4; // 0.1m past-junction guard
 
-// Real-world bus queuing & car-following spacing constants (45-seat 11.2m coach)
-export const MIN_VEHICLE_HEADWAY_M = 22; // Center-to-center spacing when stopped/queuing (~11m gap between real bumpers, ~7m at 1.35x 3D scale)
-export const VEHICLE_FOLLOW_DETECT_M = 40; // Look-ahead zone to smoothly decelerate behind a leading bus
-const SAME_LANE_LATERAL_TOLERANCE_M = 7.5; // Same-lane width guard (excludes opposite carriageway)
-const SAME_DIRECTION_MAX_HEADING_DIFF_DEG = 55;
-const METERS_PER_DEG_LAT = 111_320;
-const DEG_TO_RAD = Math.PI / 180;
-
 export interface SimulationEngineOptions {
   initialSimulatedEpochMs?: number;
   timeScale?: TimeScale;
@@ -77,13 +69,7 @@ export interface SimulationEngineOptions {
   hotspots?: readonly TrafficHotspot[];
   enableSpeedVariation?: boolean;
   enableTrafficLights?: boolean;
-  enableVehicleSpacing?: boolean;
   trafficLights?: readonly TrafficLight[];
-}
-
-interface LeadingVehicleInfo {
-  aheadM: number;
-  leaderSpeedKmh: number;
 }
 
 interface ProjectedTrafficLight {
@@ -265,7 +251,6 @@ export class SimulationEngine {
   private readonly trafficLights: readonly TrafficLight[];
   private readonly enableSpeedVariation: boolean;
   private readonly enableTrafficLights: boolean;
-  private readonly enableVehicleSpacing: boolean;
 
   private simulatedEpochMs: number;
   private timeScale: TimeScale;
@@ -285,7 +270,6 @@ export class SimulationEngine {
     this.trafficLights = options.trafficLights ?? THUDUC_TRAFFIC_LIGHTS;
     this.enableSpeedVariation = options.enableSpeedVariation ?? true;
     this.enableTrafficLights = options.enableTrafficLights ?? false;
-    this.enableVehicleSpacing = options.enableVehicleSpacing ?? false;
   }
 
   public getSimulatedEpochMs(): number {
@@ -592,35 +576,9 @@ export class SimulationEngine {
       this.simulatedEpochMs += dtSimSec * 1000;
     }
 
-    if (this.enableVehicleSpacing && this.vehicles.size > 1) {
-      // Refresh spatial samples first, then step leaders (further along route) before followers
-      const ordered = Array.from(this.vehicles.values());
-      for (let i = 0; i < ordered.length; i += 1) {
-        samplePolylineAtKm(ordered[i].indexed, ordered[i].progressKm, ordered[i].sample);
-      }
-      ordered.sort((a, b) => {
-        if (Math.abs(b.progressKm - a.progressKm) > 1e-6) {
-          return b.progressKm - a.progressKm;
-        }
-        const codeCmp = a.trip.vehicleCode.localeCompare(b.trip.vehicleCode, undefined, {
-          numeric: true,
-          sensitivity: "base",
-        });
-        if (codeCmp !== 0) return codeCmp;
-        return a.trip.tripId.localeCompare(b.trip.tripId);
-      });
-      for (let i = 0; i < ordered.length; i += 1) {
-        this.stepVehicle(ordered[i], dtSimSec);
-        samplePolylineAtKm(ordered[i].indexed, ordered[i].progressKm, ordered[i].sample);
-      }
-      for (let i = 0; i < ordered.length; i += 1) {
-        this.refreshVehicleOutput(ordered[i], nowMs);
-      }
-    } else {
-      for (const rec of this.vehicles.values()) {
-        this.stepVehicle(rec, dtSimSec);
-        this.refreshVehicleOutput(rec, nowMs);
-      }
+    for (const rec of this.vehicles.values()) {
+      this.stepVehicle(rec, dtSimSec);
+      this.refreshVehicleOutput(rec, nowMs);
     }
 
     return this.getSnapshot(nowMs);
@@ -749,13 +707,9 @@ export class SimulationEngine {
 
     const reachableDeltaKm = Math.min(rawDeltaKm, maxFuelKm);
     const prevProgressKm = rec.progressKm;
-    const leader = this.enableVehicleSpacing ? this.findLeadingVehicle(rec) : null;
-    const maxLeaderDeltaKm = leader
-      ? Math.max(0, (leader.aheadM - MIN_VEHICLE_HEADWAY_M) / 1000)
-      : Infinity;
     const candidateNextKm = Math.min(
       rec.indexed.totalDistanceKm,
-      prevProgressKm + Math.min(reachableDeltaKm, maxLeaderDeltaKm),
+      prevProgressKm + reachableDeltaKm,
     );
 
     const targetStopIndex = rec.stops.findIndex(
@@ -866,81 +820,6 @@ export class SimulationEngine {
     return null;
   }
 
-  private findLeadingVehicle(rec: InternalVehicleRecord): LeadingVehicleInfo | null {
-    if (
-      !this.enableVehicleSpacing ||
-      this.vehicles.size <= 1 ||
-      rec.status !== "RUNNING" ||
-      rec.internalFuelLevelPct <= 0 ||
-      rec.haltedAtTerminalAfterDwell
-    ) {
-      return null;
-    }
-
-    const lat = rec.sample.lat;
-    const lng = rec.sample.lng;
-    const headingDeg = rec.sample.headingDeg;
-    const headingRad = headingDeg * DEG_TO_RAD;
-    const fwdEast = Math.sin(headingRad);
-    const fwdNorth = Math.cos(headingRad);
-    const rightEast = Math.cos(headingRad);
-    const rightNorth = -Math.sin(headingRad);
-    const cosLat = Math.max(0.1, Math.cos(lat * DEG_TO_RAD));
-
-    let closest: LeadingVehicleInfo | null = null;
-
-    for (const other of this.vehicles.values()) {
-      if (other === rec) continue;
-      if (other.status !== "RUNNING" && other.status !== "DWELLING") continue;
-
-      const dLat = other.sample.lat - lat;
-      const dLng = other.sample.lng - lng;
-      if (Math.abs(dLat) > 0.0012 || Math.abs(dLng) > 0.0012) continue;
-
-      const headingDiff = Math.abs(
-        ((((other.sample.headingDeg - headingDeg) % 360) + 540) % 360) - 180,
-      );
-      if (headingDiff > SAME_DIRECTION_MAX_HEADING_DIFF_DEG) continue;
-
-      const dNorthM = dLat * METERS_PER_DEG_LAT;
-      const dEastM = dLng * METERS_PER_DEG_LAT * cosLat;
-      const longitudinalM = dEastM * fwdEast + dNorthM * fwdNorth;
-      const lateralM = Math.abs(dEastM * rightEast + dNorthM * rightNorth);
-      if (lateralM > SAME_LANE_LATERAL_TOLERANCE_M) continue;
-
-      let aheadM: number;
-      if (Math.abs(longitudinalM) <= 0.5) {
-        // Strict total-order tie-breaker for coincident departures (prevents deadlock)
-        const otherDwelling = other.status === "DWELLING";
-        const otherHasPriority =
-          otherDwelling ||
-          other.progressKm > rec.progressKm + 1e-6 ||
-          (Math.abs(other.progressKm - rec.progressKm) <= 1e-6 &&
-            (other.trip.vehicleCode.localeCompare(rec.trip.vehicleCode, undefined, {
-              numeric: true,
-              sensitivity: "base",
-            }) < 0 ||
-              (other.trip.vehicleCode === rec.trip.vehicleCode &&
-                other.trip.tripId < rec.trip.tripId)));
-        if (!otherHasPriority) continue;
-        aheadM = 0;
-      } else if (longitudinalM > 0.5 && longitudinalM < VEHICLE_FOLLOW_DETECT_M) {
-        aheadM = longitudinalM;
-      } else {
-        continue;
-      }
-
-      if (!closest || aheadM < closest.aheadM) {
-        closest = {
-          aheadM,
-          leaderSpeedKmh: other.status === "DWELLING" ? 0 : other.output.speedKmh,
-        };
-      }
-    }
-
-    return closest;
-  }
-
   private computeEffectiveSpeedKmh(
     rec: InternalVehicleRecord,
     activeHotspot: TrafficHotspot | null,
@@ -963,48 +842,27 @@ export class SimulationEngine {
         )
       : 0;
 
-    let desiredSpeedKmh: number;
     if (rec.manualTrafficJam) {
-      desiredSpeedKmh = Math.min(
+      return Math.min(
         CONGESTED_SPEED_CAP_KMH,
         Math.max(0, MANUAL_TRAFFIC_JAM_SPEED_KMH + wave * 0.6),
       );
-    } else if (activeHotspot) {
+    }
+
+    if (activeHotspot) {
       const jitter = Math.min(0.8, activeHotspot.congestedSpeedKmh * 0.1);
-      desiredSpeedKmh = Math.min(
+      return Math.min(
         CONGESTED_SPEED_CAP_KMH,
         Math.max(0, activeHotspot.congestedSpeedKmh + wave * jitter),
       );
-    } else {
-      const baseSpeed =
-        Number.isFinite(rec.trip.avgSpeedKmh) && rec.trip.avgSpeedKmh > 0
-          ? rec.trip.avgSpeedKmh
-          : 40.0;
-      const jitter = Math.min(1.8, baseSpeed * 0.08);
-      desiredSpeedKmh = Math.max(0, baseSpeed + wave * jitter);
     }
 
-    if (this.enableVehicleSpacing) {
-      const leader = this.findLeadingVehicle(rec);
-      if (leader) {
-        const leaderStopped = leader.leaderSpeedKmh <= 0.5;
-        const stopBufferM = leaderStopped ? 1.5 : 0;
-        if (leader.aheadM <= MIN_VEHICLE_HEADWAY_M + stopBufferM) {
-          return leaderStopped
-            ? 0
-            : Math.min(desiredSpeedKmh, leader.leaderSpeedKmh * 0.85);
-        }
-        const span = Math.max(1, VEHICLE_FOLLOW_DETECT_M - MIN_VEHICLE_HEADWAY_M);
-        const t = Math.max(0, Math.min(1, (leader.aheadM - MIN_VEHICLE_HEADWAY_M) / span));
-        const matched = leader.leaderSpeedKmh + (desiredSpeedKmh - leader.leaderSpeedKmh) * t;
-        if (leaderStopped && matched < 3.0) {
-          return 0;
-        }
-        return Math.min(desiredSpeedKmh, Math.max(0, matched));
-      }
-    }
-
-    return desiredSpeedKmh;
+    const baseSpeed =
+      Number.isFinite(rec.trip.avgSpeedKmh) && rec.trip.avgSpeedKmh > 0
+        ? rec.trip.avgSpeedKmh
+        : 40.0;
+    const jitter = Math.min(1.8, baseSpeed * 0.08);
+    return Math.max(0, baseSpeed + wave * jitter);
   }
 
   private refreshAllOutputs(nowMs: number): void {

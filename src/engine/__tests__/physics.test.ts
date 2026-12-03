@@ -13,7 +13,6 @@ import {
   formatFuelPct,
   INTERMEDIATE_DWELL_SEC,
   MAX_DT_REAL_SEC,
-  MIN_VEHICLE_HEADWAY_M,
   resolveFuelBurnPctPerKm,
   SimulationEngine,
   TERMINAL_DWELL_SEC,
@@ -1178,116 +1177,5 @@ describe("physics engine & ETA", () => {
       expect(st.speedKmh).toBeLessThanOrEqual(CONGESTED_SPEED_CAP_KMH);
       expect(st.speedKmh).toBeLessThan(12.0);
     }
-  });
-
-  it("queues multiple same-direction buses single-file at red lights without overlapping when enableVehicleSpacing is true", () => {
-    // 1.2 km straight East corridor with a RED traffic light at 400m
-    const coords: [number, number][] = [
-      [106.805, 10.842],
-      [106.816, 10.842],
-    ];
-    const indexed = indexPolyline(coords);
-    const lightPt = samplePolylineAtKm(indexed, 0.4);
-    const redLight = {
-      id: "TL-QUEUE-TEST",
-      name: "Ngã tư Đường D1",
-      lat: lightPt.lat,
-      lng: lightPt.lng,
-      greenSec: 15,
-      yellowSec: 3,
-      redSec: 50,
-      phaseOffsetSec: 18, // At epoch=0, elapsed=18 -> starts right inside RED phase (18..68s, turns GREEN at t=50s)
-    };
-
-    const geom: RouteGeometry = {
-      routeKey: "QUEUE-TEST",
-      coordinates: coords,
-      stopVertexIndices: [0, 1],
-      stopDistancesKm: [0, indexed.totalDistanceKm],
-      totalDistanceKm: indexed.totalDistanceKm,
-      source: "osrm-cache",
-    };
-
-    const makeCorridorTrip = (code: string): WorkerTripInput => ({
-      trip: {
-        tripId: `trip-queue-${code}`,
-        routeCode: `FB-${code}`,
-        routeName: "Corridor Test",
-        vehicleCode: code,
-        avgSpeedKmh: 40,
-        fuelCostPerKm: 0.5,
-        fuelLevelPct: 100,
-        departureTime: "2026-12-03T00:00:00.000Z",
-        stops: [
-          {
-            locationId: "S1",
-            name: "Start",
-            kind: "PICKUP",
-            lat: coords[0][1],
-            lng: coords[0][0],
-            stopOrder: 1,
-            distanceFromStartKm: 0,
-          },
-          {
-            locationId: "S2",
-            name: "End",
-            kind: "CAMPUS",
-            lat: coords[1][1],
-            lng: coords[1][0],
-            stopOrder: 2,
-            distanceFromStartKm: indexed.totalDistanceKm,
-          },
-        ],
-      },
-      geometry: geom,
-    });
-
-    const engine = new SimulationEngine({
-      initialSimulatedEpochMs: 0,
-      timeScale: 1,
-      enableSpeedVariation: false,
-      enableTrafficLights: true,
-      enableVehicleSpacing: true,
-      trafficLights: [redLight],
-    });
-    engine.syncActiveTrips([
-      makeCorridorTrip("01"),
-      makeCorridorTrip("02"),
-      makeCorridorTrip("03"),
-    ]);
-    engine.startAll();
-
-    // Advance 46s simulated time: all 3 buses drive to the 400m RED light and queue up cleanly
-    for (let i = 0; i < 460; i += 1) {
-      engine.step(0.1);
-    }
-
-    const s1 = engine.getVehicleState("trip-queue-01")!;
-    const s2 = engine.getVehicleState("trip-queue-02")!;
-    const s3 = engine.getVehicleState("trip-queue-03")!;
-
-    // All 3 stopped at the RED light in strict single-file order with >= MIN_VEHICLE_HEADWAY_M spacing
-    expect(s1.speedKmh).toBe(0);
-    expect(s2.speedKmh).toBe(0);
-    expect(s3.speedKmh).toBe(0);
-
-    const gap12M = (s1.progressKm - s2.progressKm) * 1000;
-    const gap23M = (s2.progressKm - s3.progressKm) * 1000;
-    expect(gap12M).toBeGreaterThanOrEqual(MIN_VEHICLE_HEADWAY_M - 0.5);
-    expect(gap23M).toBeGreaterThanOrEqual(MIN_VEHICLE_HEADWAY_M - 0.5);
-
-    // Advance 12s more: light turns GREEN (at t=50s), all 3 buses accelerate cleanly past the light
-    for (let i = 0; i < 120; i += 1) {
-      engine.step(0.1);
-    }
-    const afterGreen1 = engine.getVehicleState("trip-queue-01")!;
-    const afterGreen2 = engine.getVehicleState("trip-queue-02")!;
-    const afterGreen3 = engine.getVehicleState("trip-queue-03")!;
-    expect(afterGreen1.progressKm).toBeGreaterThan(0.42);
-    expect(afterGreen2.progressKm).toBeGreaterThan(s2.progressKm + 0.02);
-    expect(afterGreen3.progressKm).toBeGreaterThan(s3.progressKm + 0.01);
-    expect((afterGreen1.progressKm - afterGreen2.progressKm) * 1000).toBeGreaterThanOrEqual(
-      MIN_VEHICLE_HEADWAY_M - 0.5,
-    );
   });
 });
