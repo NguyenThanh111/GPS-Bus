@@ -1,6 +1,6 @@
 "use client";
 
-import { Layers, LocateFixed, Navigation, Pause, Play, RotateCw, ZoomIn, ZoomOut } from "lucide-react";
+import { Layers, LocateFixed, Navigation, RotateCw, ZoomIn, ZoomOut } from "lucide-react";
 import type * as maplibregl from "maplibre-gl";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Buildings3DLayer } from "@/components/map/Buildings3DLayer";
@@ -370,7 +370,7 @@ export default function HomePage() {
     [focusedTripId],
   );
 
-  const { startOnlyVehicle, startAll: simStartAll, startThuDucCluster: simStartThuDucCluster } =
+  const { startAll: simStartAll, startThuDucCluster: simStartThuDucCluster } =
     sim;
 
   const handleStartFixedTrip = useCallback(
@@ -385,9 +385,8 @@ export default function HomePage() {
         setSidebarOpen(false);
         setDockExpanded(false);
       }
-      startOnlyVehicle(tripId);
     },
-    [isMobile, startOnlyVehicle],
+    [isMobile],
   );
 
   const handleExitFocusMode = useCallback(() => {
@@ -705,28 +704,6 @@ export default function HomePage() {
                 theme === "dark" ? "bg-glass-border" : "bg-whisper-border"
               }`}
             />
-
-            {focusedVehicle.status === "RUNNING" || focusedVehicle.status === "DWELLING" ? (
-              <Button
-                variant="secondary"
-                size="sm"
-                dark={theme === "dark"}
-                onClick={() => sim.pauseVehicle(focusedVehicle.tripId)}
-              >
-                <Pause className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
-                <span>Tạm dừng</span>
-              </Button>
-            ) : (
-              <Button
-                variant="primary"
-                size="sm"
-                dark={theme === "dark"}
-                onClick={() => handleStartFixedTrip(focusedVehicle.tripId)}
-              >
-                <Play className="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
-                <span>Tiếp tục</span>
-              </Button>
-            )}
 
             <Button
               variant={followedTripId === focusedVehicle.tripId && is3D ? "primary" : "secondary"}

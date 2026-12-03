@@ -2,7 +2,11 @@ import type {
   DataSourceMode,
   TelemetryPingLogEntry,
 } from "@/types/simulator";
-import type { ActiveTrip, TelemetryPingPayload } from "@/types/telemetry";
+import type {
+  ActiveTrip,
+  FleetVehicleCatalogItem,
+  TelemetryPingPayload,
+} from "@/types/telemetry";
 
 export const PING_CADENCE_MS = 2000;
 export const ACTIVE_TRIPS_REFRESH_MS = 30000;
@@ -14,6 +18,7 @@ export const MAX_TELEMETRY_LOG_ENTRIES = 20;
 export interface ActiveTripsSyncPayload {
   trips: ActiveTrip[];
   allTrips: ActiveTrip[];
+  vehicles?: FleetVehicleCatalogItem[];
   fetchedAtIso: string;
 }
 
@@ -490,12 +495,13 @@ export class PingScheduler {
 
       const trips = parsed.trips;
       const allTrips = Array.isArray(parsed.allTrips) ? parsed.allTrips : trips;
+      const vehicles = Array.isArray(parsed.vehicles) ? parsed.vehicles : [];
       const fetchedAtIso =
         typeof parsed.fetchedAtIso === "string"
           ? parsed.fetchedAtIso
           : new Date(this.nowMs()).toISOString();
 
-      const synced: ActiveTripsSyncPayload = { trips, allTrips, fetchedAtIso };
+      const synced: ActiveTripsSyncPayload = { trips, allTrips, vehicles, fetchedAtIso };
       this.lastKnownTrips = synced;
       this.consecutiveAuthFailures = 0;
       this.pausedByAuthBreaker = false;

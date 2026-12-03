@@ -34,17 +34,13 @@ export interface SimulatedClockBarProps {
   onModePillClick?: () => void;
 }
 
-const TIME_SCALES: readonly TimeScale[] = [1, 5, 10];
-
 export function SimulatedClockBar({
   simulatedEpochMs,
-  timeScale,
   dataSourceMode,
   pausedByAuthBreaker = false,
   theme,
   viewMode,
   sidebarOpen,
-  onTimeScaleChange,
   onToggleTheme,
   onToggleViewMode,
   onToggleSidebar,
@@ -172,39 +168,8 @@ export function SimulatedClockBar({
           </div>
         </div>
 
-        {/* Right: 1x/5x/10x selector, Mock/Live indicator, Light/Dark toggle */}
+        {/* Right: Real-time Live/Mock indicator, 3D/2D & Light/Dark toggle (clock locked to real-world UTC+7 1x) */}
         <div className="flex items-center gap-1.5">
-          <div
-            role="group"
-            aria-label="Tốc độ tua mô phỏng"
-            className={`inline-flex items-center rounded-xl border p-0.5 ${
-              dark
-                ? "border-glass-border bg-slate-900/60"
-                : "border-whisper-border bg-slate-100/80"
-            }`}
-          >
-            {TIME_SCALES.map((scale) => {
-              const active = timeScale === scale;
-              return (
-                <button
-                  key={scale}
-                  type="button"
-                  aria-pressed={active}
-                  onClick={() => onTimeScaleChange(scale)}
-                  className={`min-h-[44px] min-w-[44px] cursor-pointer rounded-lg px-2 font-mono text-xs font-semibold tabular-nums transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-fpt-orange ${
-                    active
-                      ? "bg-fpt-orange text-white"
-                      : dark
-                        ? "text-slate-300 hover:bg-slate-800/80 hover:text-slate-50"
-                        : "text-muted-slate hover:bg-surface hover:text-fpt-navy"
-                  }`}
-                >
-                  {scale}x
-                </button>
-              );
-            })}
-          </div>
-
           <button
             type="button"
             onClick={onModePillClick}

@@ -32,6 +32,8 @@ import { Button } from "@/components/ui/Button";
 import { GlassPanel } from "@/components/ui/GlassPanel";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { buildRouteKey } from "@/data/thuduc-stops";
+import { computePassengerStopMetrics } from "@/engine/eta";
+import { indexPolyline } from "@/engine/polyline";
 import { useFleetEmbedSync } from "@/hooks/useFleetEmbedSync";
 import { useVehicleMotionChannel } from "@/hooks/useInterpolatedVehicles";
 import {
@@ -40,6 +42,7 @@ import {
   EMBED_STOP_SELECTED_TYPE,
   isAllowedParentOrigin,
   parseEmbedRouteSyncMessage,
+  type EmbedPassengerProgressPayload,
   type EmbedRouteSyncPayload,
 } from "@/lib/embedProtocol";
 import {
@@ -556,6 +559,50 @@ function EmbedContent() {
     return effectiveAlightStop - primaryVehicle.currentStopOrder;
   }, [primaryVehicle, effectiveAlightStop]);
 
+  const passengerProgress = useMemo<EmbedPassengerProgressPayload | null>(() => {
+    if (!primaryVehicle) return null;
+    const geom = routeGeometriesByTripId.get(primaryVehicle.tripId);
+    const indexed =
+      geom && geom.coordinates.length >= 2 ? indexPolyline(geom.coordinates) : null;
+    const stops = primaryRouteForOverlay?.stops ?? [];
+    const metrics = computePassengerStopMetrics({
+      indexed,
+      stops,
+      vehicleLat: primaryVehicle.lat,
+      vehicleLng: primaryVehicle.lng,
+      progressKm: primaryVehicle.progressKm,
+      currentStopOrder: primaryVehicle.currentStopOrder,
+      status: primaryVehicle.status,
+      dispatchPhase: primaryVehicle.dispatchPhase,
+      remainingDwellSec: primaryVehicle.remainingDwellSec,
+      fuelLevelPct: primaryVehicle.fuelLevelPct,
+      avgSpeedKmh: primaryVehicle.speedKmh > 12 ? primaryVehicle.speedKmh : 38,
+      manualTrafficJam: primaryVehicle.manualTrafficJam,
+      simulatedEpochMs: simulatedEpochMs > 0 ? simulatedEpochMs : Date.now(),
+      secondsUntilDeparture: primaryVehicle.secondsUntilDeparture,
+      boardStopOrder: effectiveBoardStop,
+      alightStopOrder: effectiveAlightStop,
+    });
+    return {
+      ...metrics,
+      tripId: primaryVehicle.tripId,
+      vehicleCode: primaryVehicle.vehicleCode,
+      routeCode: primaryVehicle.routeCode,
+      status: primaryVehicle.status,
+      speedKmh: primaryVehicle.speedKmh,
+      fuelLevelPct: primaryVehicle.fuelLevelPct,
+      currentStopOrder: primaryVehicle.currentStopOrder,
+      departureTimeIso: primaryVehicle.departureTimeIso ?? null,
+    };
+  }, [
+    primaryVehicle,
+    routeGeometriesByTripId,
+    primaryRouteForOverlay,
+    simulatedEpochMs,
+    effectiveBoardStop,
+    effectiveAlightStop,
+  ]);
+
   const motionChannel = useVehicleMotionChannel(filteredVehicles, routeGeometriesByTripId);
 
   return (
@@ -727,7 +774,10 @@ function EmbedContent() {
         </GlassPanel>
       </div>
 
-      <PostMessageBridge vehicles={filteredVehicles} />
+      <PostMessageBridge
+        vehicles={filteredVehicles}
+        passengerProgress={passengerProgress}
+      />
     </main>
   );
 }

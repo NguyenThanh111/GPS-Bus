@@ -11,8 +11,6 @@ import {
   LocateFixed,
   MapPin,
   Navigation,
-  Pause,
-  Play,
   TrainFront,
 } from "lucide-react";
 import { useMemo } from "react";
@@ -111,7 +109,6 @@ export function RouteStopTimeline({
   onSelectStop,
   onToggleFollow,
   onStartFixedTrip,
-  onPauseVehicle,
   onExitFocusMode,
 }: RouteStopTimelineProps) {
   const sortedStops = useMemo(() => {
@@ -179,9 +176,6 @@ export function RouteStopTimeline({
   const congested = vehicle ? isVehicleCongested(vehicle) : false;
   const isFollowing = Boolean(vehicle && followedTripId === vehicle.tripId);
   const isFocused = Boolean(vehicle && focusedTripId === vehicle.tripId);
-  const isVehicleRunning = Boolean(
-    vehicle && (vehicle.status === "RUNNING" || vehicle.status === "DWELLING"),
-  );
 
   return (
     <div className="flex h-full flex-col">
@@ -250,7 +244,7 @@ export function RouteStopTimeline({
                   aria-hidden="true"
                 />
               )}
-              {isFollowing ? "Đang bám" : "Bám xe"}
+              {isFollowing ? "Đang theo" : "Theo xe"}
             </Button>
           ) : null}
         </div>
@@ -329,42 +323,32 @@ export function RouteStopTimeline({
 
         {vehicle && onStartFixedTrip ? (
           <div className="mt-3 flex flex-wrap items-center gap-1.5">
-            {isFocused && isVehicleRunning && onPauseVehicle ? (
-              <Button
-                variant="secondary"
-                size="sm"
-                dark={dark}
-                onClick={() => onPauseVehicle(vehicle.tripId)}
-                className="flex-1"
-              >
-                <Pause
+            <Button
+              variant={isFocused && isFollowing ? "secondary" : "primary"}
+              size="sm"
+              dark={dark}
+              onClick={() => onStartFixedTrip(vehicle.tripId)}
+              className="flex-1"
+            >
+              {isFocused && isFollowing ? (
+                <LocateFixed
                   className="h-3.5 w-3.5 shrink-0"
                   strokeWidth={1.75}
                   aria-hidden="true"
                 />
-                <span>Tạm dừng</span>
-              </Button>
-            ) : (
-              <Button
-                variant="primary"
-                size="sm"
-                dark={dark}
-                disabled={outOfFuel}
-                onClick={() => onStartFixedTrip(vehicle.tripId)}
-                className="flex-1"
-              >
-                <Play
+              ) : (
+                <Navigation
                   className="h-3.5 w-3.5 shrink-0"
-                  strokeWidth={2}
+                  strokeWidth={1.75}
                   aria-hidden="true"
                 />
-                <span>
-                  {isFocused && vehicle.status === "PAUSED"
-                    ? "Tiếp tục hành trình"
-                    : "Bắt đầu hành trình"}
-                </span>
-              </Button>
-            )}
+              )}
+              <span>
+                {isFocused && isFollowing
+                  ? "Đang theo xe 3D"
+                  : "Góc nhìn theo xe 3D"}
+              </span>
+            </Button>
 
             {isFocused && onExitFocusMode ? (
               <Button

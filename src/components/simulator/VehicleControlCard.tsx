@@ -6,9 +6,6 @@ import {
   Crosshair,
   Fuel,
   LocateFixed,
-  Pause,
-  Play,
-  RotateCcw,
 } from "lucide-react";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
@@ -42,15 +39,46 @@ export interface VehicleControlCardProps {
   onSelectScheduledTrip?: (vehicleCode: string, tripId: string) => void;
 }
 
+function formatCountdownVi(seconds: number | null | undefined): string | null {
+  if (seconds == null || !Number.isFinite(seconds) || seconds <= 0) return null;
+  if (seconds < 60) return `${Math.ceil(seconds)}s`;
+  const mins = Math.ceil(seconds / 60);
+  if (mins < 60) return `${mins}p`;
+  const hours = Math.floor(mins / 60);
+  const rem = mins % 60;
+  return rem > 0 ? `${hours}g${rem}p` : `${hours}g`;
+}
+
 function getStatusBadge(vehicle: VehicleSimState): {
   label: string;
   variant: "live" | "warning" | "critical" | "neutral";
 } {
+  if (vehicle.dispatchPhase === "STANDBY_DEPOT" || vehicle.isStandby) {
+    return { label: "Dự phòng · Bãi FPTU", variant: "neutral" };
+  }
   if (isVehicleOutOfFuel(vehicle)) {
     return { label: "Hết xăng (0%)", variant: "critical" };
   }
-  if (vehicle.returningToDepot) {
-    return { label: "Đang về bến", variant: "warning" };
+  if (vehicle.dispatchPhase === "DEADHEAD_TO_ORIGIN") {
+    return { label: "Đang ra trạm đón", variant: "warning" };
+  }
+  if (vehicle.dispatchPhase === "STAGING_AT_ORIGIN") {
+    const cd = formatCountdownVi(vehicle.secondsUntilDeparture);
+    return {
+      label: cd ? `Chờ tại trạm (${cd})` : "Chờ xuất bến tại trạm",
+      variant: "warning",
+    };
+  }
+  if (vehicle.dispatchPhase === "RETURNING_TO_DEPOT" || vehicle.returningToDepot) {
+    return { label: "Đang về bãi FPTU", variant: "warning" };
+  }
+  if (vehicle.dispatchPhase === "DEPOT_IDLE") {
+    return {
+      label: vehicle.nextDepartureTimeLabel
+        ? `Bãi FPTU · Chờ ${vehicle.nextDepartureTimeLabel}`
+        : "Tại bãi FPTU",
+      variant: "neutral",
+    };
   }
   switch (vehicle.status) {
     case "RUNNING":
@@ -73,7 +101,7 @@ function getStatusBadge(vehicle: VehicleSimState): {
       return {
         label: vehicle.nextDepartureTimeLabel
           ? `Chờ ${vehicle.nextDepartureTimeLabel}`
-          : "Chờ xuất bến",
+          : "Tại bãi FPTU",
         variant: "neutral",
       };
   }
@@ -88,12 +116,6 @@ export function VehicleControlCard({
   isExpanded = true,
   dark = false,
   onToggleExpand,
-  onStart,
-  onPause,
-  onRestart,
-  onToggleTrafficJam,
-  onTriggerLowFuel,
-  onRefuelFull,
   onFocusVehicle,
   onToggleFollow,
   onSelectScheduledTrip,
@@ -101,7 +123,6 @@ export function VehicleControlCard({
   const outOfFuel = isVehicleOutOfFuel(vehicle);
   const lowFuel = isVehicleLowFuel(vehicle);
   const congested = isVehicleCongested(vehicle);
-  const isActive = vehicle.status === "RUNNING" || vehicle.status === "DWELLING";
   const statusMeta = getStatusBadge(vehicle);
   const clampedFuel = Math.max(0, Math.min(100, vehicle.fuelLevelPct));
 
@@ -278,49 +299,8 @@ export function VehicleControlCard({
           </div>
         </button>
 
-        {/* Right direct 44x44 controls */}
+        {/* Right direct 44x44 expand control (read-only real-world monitor) */}
         <div className="absolute right-0 top-0 flex shrink-0 items-center gap-0.5">
-          {outOfFuel ? (
-            <Button
-              variant="danger"
-              size="sm"
-              dark={dark}
-              onClick={() => onRefuelFull(vehicle.tripId)}
-              aria-label={`Đổ đầy 100% xăng cho xe ${vehicle.vehicleCode}`}
-              className="px-2.5 font-mono text-[11px] tabular-nums"
-            >
-              <Fuel className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
-              <span>Đổ 100%</span>
-            </Button>
-          ) : isActive ? (
-            <Button
-              variant="ghost"
-              size="icon"
-              dark={dark}
-              onClick={() => onPause(vehicle.tripId)}
-              aria-label={`Tạm dừng xe ${vehicle.vehicleCode}`}
-              title={`Tạm dừng xe ${vehicle.vehicleCode}`}
-            >
-              <Pause className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
-            </Button>
-          ) : (
-            <Button
-              variant="ghost"
-              size="icon"
-              dark={dark}
-              onClick={() => onStart(vehicle.tripId)}
-              aria-label={`Chạy xe ${vehicle.vehicleCode}`}
-              title={`Chạy xe ${vehicle.vehicleCode}`}
-              className={
-                dark
-                  ? "text-[#fb923c] hover:text-fpt-orange"
-                  : "text-[#c2410c] hover:text-fpt-orange-hover"
-              }
-            >
-              <Play className="h-4 w-4" strokeWidth={2} aria-hidden="true" />
-            </Button>
-          )}
-
           {onToggleExpand ? (
             <Button
               variant="ghost"
@@ -331,10 +311,10 @@ export function VehicleControlCard({
               aria-controls={`vehicle-drawer-${vehicle.tripId}`}
               aria-label={
                 isExpanded
-                  ? `Thu gọn điều khiển xe ${vehicle.vehicleCode}`
-                  : `Mở rộng điều khiển xe ${vehicle.vehicleCode}`
+                  ? `Thu gọn thông tin xe ${vehicle.vehicleCode}`
+                  : `Mở rộng thông tin xe ${vehicle.vehicleCode}`
               }
-              title={isExpanded ? "Thu gọn" : "Mở rộng điều khiển"}
+              title={isExpanded ? "Thu gọn" : "Xem chi tiết"}
             >
               <ChevronDown
                 className={`h-4 w-4 transition-transform duration-200 ${
@@ -348,123 +328,27 @@ export function VehicleControlCard({
         </div>
       </div>
 
-      {/* Collapsed out-of-fuel 1-line alert bar so 0% halt is impossible to miss */}
-      {outOfFuel && !isExpanded ? (
-        <div
-          role="alert"
-          className={`mt-1.5 flex items-center justify-between gap-2 border-t pt-1.5 text-xs ${
-            dark ? "border-[#dc2626]/35" : "border-[#dc2626]/25"
-          }`}
-        >
-          <span className={`flex min-w-0 items-center gap-1.5 font-semibold ${criticalTextClass}`}>
-            <AlertTriangle className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} aria-hidden="true" />
-            <span className="truncate">Hết xăng (0%) — Xe đã dừng hẳn</span>
-          </span>
-          <Button
-            variant="primary"
-            size="sm"
-            dark={dark}
-            onClick={() => onRefuelFull(vehicle.tripId)}
-            className="shrink-0"
-          >
-            <Fuel className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
-            Đổ đầy 100%
-          </Button>
-        </div>
-      ) : null}
-
-      {/* Expandable per-vehicle action drawer */}
+      {/* Expandable per-vehicle camera & schedule drawer (read-only) */}
       {isExpanded ? (
         <div
           id={`vehicle-drawer-${vehicle.tripId}`}
           className={`mt-2 space-y-2.5 border-t pt-2.5 ${dividerClass}`}
         >
-          {/* Full route name & schedule window / next stop summary */}
+          {/* Full route name & schedule / next stop summary */}
           <div className="flex items-baseline justify-between gap-2 text-xs">
             <div className="min-w-0">
               <p className={`truncate font-medium ${mutedTextClass}`} title={vehicle.routeName}>
                 {vehicle.routeName}
               </p>
-              {vehicle.scheduledWindowLabel ? (
+              {vehicle.nextDepartureTimeLabel && !vehicle.isStandby ? (
                 <p className={`mt-0.5 font-mono text-[11px] tabular-nums ${subtleTextClass}`}>
-                  Khung giờ: {vehicle.scheduledWindowLabel} UTC+7
+                  Giờ xuất bến: {vehicle.nextDepartureTimeLabel} UTC+7
                 </p>
               ) : null}
             </div>
             <span className={`shrink-0 font-mono text-[11px] font-semibold tabular-nums ${accentTextClass}`}>
               {etaText}
             </span>
-          </div>
-
-          {/* Out-of-fuel halt notice inside drawer (primary recovery CTA highlighted in grid below) */}
-          {outOfFuel ? (
-            <div
-              role="alert"
-              className={`flex items-center gap-1.5 border-y py-1.5 text-xs font-semibold ${
-                dark
-                  ? "border-[#dc2626]/40 bg-[#dc2626]/12 -mx-3.5 px-3.5"
-                  : "border-[#dc2626]/25 bg-[#dc2626]/8 -mx-3.5 px-3.5"
-              } ${criticalTextClass}`}
-            >
-              <AlertTriangle className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} aria-hidden="true" />
-              <span>Hết xăng (0%) — Xe đã dừng hẳn. Bấm Đổ đầy 100% để khôi phục.</span>
-            </div>
-          ) : null}
-
-          {/* Tight 4-button incident & reset grid */}
-          <div className="grid grid-cols-2 gap-1.5">
-            <Button
-              variant={vehicle.manualTrafficJam ? "danger" : "secondary"}
-              size="sm"
-              dark={dark}
-              aria-pressed={vehicle.manualTrafficJam}
-              onClick={() => onToggleTrafficJam(vehicle.tripId)}
-            >
-              <AlertTriangle className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} aria-hidden="true" />
-              <span className="truncate">
-                {vehicle.manualTrafficJam ? "Hết kẹt xe" : "Kẹt xe"}
-              </span>
-            </Button>
-
-            <Button
-              variant="danger"
-              size="sm"
-              dark={dark}
-              onClick={() => onTriggerLowFuel(vehicle.tripId)}
-            >
-              <Fuel className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} aria-hidden="true" />
-              <span className="truncate">Sắp hết xăng (10%)</span>
-            </Button>
-
-            <Button
-              variant={outOfFuel ? "primary" : "secondary"}
-              size="sm"
-              dark={dark}
-              onClick={() => onRefuelFull(vehicle.tripId)}
-            >
-              <Fuel
-                className={`h-3.5 w-3.5 shrink-0 ${
-                  outOfFuel
-                    ? "text-white"
-                    : dark
-                      ? "text-[#4ade80]"
-                      : "text-[#15803d]"
-                }`}
-                strokeWidth={1.75}
-                aria-hidden="true"
-              />
-              <span className="truncate">Đổ đầy 100%</span>
-            </Button>
-
-            <Button
-              variant="secondary"
-              size="sm"
-              dark={dark}
-              onClick={() => onRestart(vehicle.tripId)}
-            >
-              <RotateCcw className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} aria-hidden="true" />
-              <span className="truncate">Chạy lại</span>
-            </Button>
           </div>
 
           {/* Inline camera row: Focus on map + Follow Bus */}
@@ -494,7 +378,7 @@ export function VehicleControlCard({
                 >
                   <LocateFixed className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} aria-hidden="true" />
                   <span className="truncate">
-                    {isFollowed ? "Đang bám" : "Bám theo xe"}
+                    {isFollowed ? "Đang theo xe 3D" : "Góc nhìn theo xe"}
                   </span>
                 </Button>
               ) : null}

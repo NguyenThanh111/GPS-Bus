@@ -4,6 +4,15 @@ import {
   THUDUC_TRAFFIC_LIGHTS,
   type TrafficLight,
 } from "@/data/thuduc-traffic-lights";
+import {
+  AUTO_REFUEL_LOW_THRESHOLD_PCT,
+  buildRealWorldTripTimeline,
+  computeFptuDepotBayPose,
+  evaluateRealWorldPhase,
+  resolveDepotBayIndex,
+  type DepotBayPose,
+  type RealWorldTripTimeline,
+} from "@/engine/depot";
 import { calculateEtaToStop, INTERMEDIATE_STOP_DWELL_SEC } from "@/engine/eta";
 import {
   alignStopsToPolylineVertices,
@@ -42,6 +51,7 @@ import type {
   TelemetryPingPayload,
   TrafficHotspot,
   TripStop,
+  VehicleDispatchPhase,
   VehicleRunStatus,
   VehicleSimState,
 } from "@/types/telemetry";
@@ -75,6 +85,7 @@ export interface SimulationEngineOptions {
   timeScale?: TimeScale;
   autoLoop?: boolean;
   autoSchedule?: boolean;
+  realWorldMode?: boolean;
   dataSourceMode?: DataSourceMode;
   hotspots?: readonly TrafficHotspot[];
   enableSpeedVariation?: boolean;
@@ -101,6 +112,10 @@ interface InternalVehicleRecord {
   returnLeg: VehicleRouteLeg;
   isReturning: boolean;
   returningToDepot: boolean;
+  dispatchPhase: VehicleDispatchPhase;
+  realWorldTimeline: RealWorldTripTimeline | null;
+  depotBayPose: DepotBayPose;
+  hasCompletedCurrentTrip: boolean;
   scheduleWindows: ScheduleWindowUtc7[];
   manualOverride: "PAUSED" | "RUNNING" | null;
   manualOverrideSlotKey: string | null;
@@ -335,6 +350,7 @@ export class SimulationEngine {
   private timeScale: TimeScale;
   private autoLoop: boolean;
   private autoSchedule: boolean;
+  private readonly realWorldMode: boolean;
   private dataSourceMode: DataSourceMode;
 
   constructor(options: SimulationEngineOptions = {}) {
@@ -343,9 +359,10 @@ export class SimulationEngine {
       Number.isFinite(options.initialSimulatedEpochMs)
         ? options.initialSimulatedEpochMs
         : Date.now();
-    this.timeScale = options.timeScale ?? 1;
-    this.autoLoop = options.autoLoop ?? true;
-    this.autoSchedule = options.autoSchedule ?? false;
+    this.realWorldMode = options.realWorldMode ?? false;
+    this.timeScale = this.realWorldMode ? 1 : (options.timeScale ?? 1);
+    this.autoLoop = this.realWorldMode ? false : (options.autoLoop ?? true);
+    this.autoSchedule = this.realWorldMode ? true : (options.autoSchedule ?? false);
     this.dataSourceMode = options.dataSourceMode ?? "MOCK";
     this.hotspots = options.hotspots ?? THUDUC_HOTSPOTS;
     this.trafficLights = options.trafficLights ?? THUDUC_TRAFFIC_LIGHTS;
@@ -384,16 +401,16 @@ export class SimulationEngine {
   }
 
   public setTimeScale(scale: TimeScale): void {
-    this.timeScale = scale;
+    this.timeScale = this.realWorldMode ? 1 : scale;
   }
 
   public setAutoLoop(enabled: boolean): void {
-    this.autoLoop = enabled;
+    this.autoLoop = this.realWorldMode ? false : enabled;
   }
 
   public setAutoSchedule(enabled: boolean, nowMs = Date.now()): void {
-    this.autoSchedule = enabled;
-    if (enabled) {
+    this.autoSchedule = this.realWorldMode ? true : enabled;
+    if (this.autoSchedule) {
       this.clearAllManualOverrides();
       this.evaluateAllSchedules();
     } else {
@@ -409,7 +426,7 @@ export class SimulationEngine {
   }
 
   public setSimulatedEpochMs(epochMs: number, nowMs = Date.now()): void {
-    if (!Number.isFinite(epochMs)) return;
+    if (this.realWorldMode || !Number.isFinite(epochMs)) return;
     this.simulatedEpochMs = epochMs;
     this.clearAllManualOverrides();
     this.evaluateAllSchedules();
@@ -417,6 +434,7 @@ export class SimulationEngine {
   }
 
   public jumpToMorningRushHour(nowMs = Date.now()): number {
+    if (this.realWorldMode) return this.simulatedEpochMs;
     this.simulatedEpochMs = jumpToMorningRushHour(this.simulatedEpochMs);
     this.clearAllManualOverrides();
     this.evaluateAllSchedules();
@@ -425,6 +443,7 @@ export class SimulationEngine {
   }
 
   public jumpToEveningRushHour(nowMs = Date.now()): number {
+    if (this.realWorldMode) return this.simulatedEpochMs;
     this.simulatedEpochMs = jumpToEveningRushHour(this.simulatedEpochMs);
     this.clearAllManualOverrides();
     this.evaluateAllSchedules();
@@ -433,6 +452,7 @@ export class SimulationEngine {
   }
 
   public jumpToRushHour(period: RushHourPreset, nowMs = Date.now()): number {
+    if (this.realWorldMode) return this.simulatedEpochMs;
     this.simulatedEpochMs = jumpToRushHourPreset(this.simulatedEpochMs, period);
     this.clearAllManualOverrides();
     this.evaluateAllSchedules();
@@ -545,6 +565,11 @@ export class SimulationEngine {
     rec.haltedAtTerminalAfterDwell = false;
     rec.manualOverride = null;
     rec.manualOverrideSlotKey = null;
+    rec.dispatchPhase = rec.trip.isStandby ? "STANDBY_DEPOT" : "DEPOT_IDLE";
+    // Auto-refuel to 100% whenever a bus parks at the FPTU Campus depot between trips
+    if (this.realWorldMode || this.autoSchedule) {
+      rec.internalFuelLevelPct = FULL_FUEL_PCT;
+    }
   }
 
   private beginReturnToOriginDepot(rec: InternalVehicleRecord): void {
@@ -603,7 +628,12 @@ export class SimulationEngine {
     }
   }
 
-  private evaluateVehicleSchedule(rec: InternalVehicleRecord): void {
+  private evaluateVehicleSchedule(rec: InternalVehicleRecord, isInitialSeed = false): void {
+    if (this.realWorldMode) {
+      this.evaluateRealWorldVehicleSchedule(rec, isInitialSeed);
+      return;
+    }
+
     if (!this.autoSchedule || rec.scheduleWindows.length === 0) return;
 
     const ev = evaluateScheduleAtEpoch(rec.scheduleWindows, this.simulatedEpochMs);
@@ -649,24 +679,161 @@ export class SimulationEngine {
     this.beginReturnToOriginDepot(rec);
   }
 
+  private evaluateRealWorldVehicleSchedule(
+    rec: InternalVehicleRecord,
+    isInitialSeed: boolean,
+  ): void {
+    if (rec.trip.isStandby) {
+      rec.dispatchPhase = "STANDBY_DEPOT";
+      rec.status = "IDLE";
+      rec.returningToDepot = false;
+      rec.isReturning = false;
+      rec.progressKm = 0;
+      return;
+    }
+
+    const timeline = rec.realWorldTimeline;
+    if (!timeline) {
+      this.parkAtOriginDepot(rec);
+      return;
+    }
+
+    // If the bus is actively running its passenger leg or returning to depot, let physics complete it naturally
+    if (!isInitialSeed) {
+      if (
+        rec.dispatchPhase === "IN_SERVICE" &&
+        !rec.hasCompletedCurrentTrip &&
+        (rec.status === "RUNNING" || rec.status === "DWELLING")
+      ) {
+        return;
+      }
+      if (rec.dispatchPhase === "RETURNING_TO_DEPOT" && rec.status === "RUNNING") {
+        return;
+      }
+      if (rec.dispatchPhase === "DEADHEAD_TO_ORIGIN" && rec.status === "RUNNING") {
+        return;
+      }
+    }
+
+    const ev = evaluateRealWorldPhase(timeline, this.simulatedEpochMs);
+
+    if (rec.hasCompletedCurrentTrip) {
+      if (ev.phase === "DEPOT_IDLE") {
+        this.parkAtOriginDepot(rec);
+      }
+      return;
+    }
+
+    if (ev.phase === "DEPOT_IDLE") {
+      this.parkAtOriginDepot(rec);
+      return;
+    }
+
+    if (ev.phase === "DEADHEAD_TO_ORIGIN") {
+      rec.dispatchPhase = "DEADHEAD_TO_ORIGIN";
+      rec.returningToDepot = false;
+      rec.isReturning = true;
+      this.applyActiveLeg(rec);
+      const frac = isInitialSeed && ev.legFraction !== null ? ev.legFraction : 0;
+      rec.progressKm = frac * rec.indexed.totalDistanceKm;
+      rec.currentStopOrder = rec.stops[rec.stops.length - 1]?.stopOrder ?? 1;
+      rec.remainingDwellSec = 0;
+      rec.haltedAtTerminalAfterDwell = false;
+      rec.status = "RUNNING";
+      if (isInitialSeed) {
+        const burn = resolveFuelBurnPctPerKm(rec.trip.fuelCostPerKm) * rec.progressKm;
+        rec.internalFuelLevelPct = Math.max(AUTO_REFUEL_LOW_THRESHOLD_PCT, FULL_FUEL_PCT - burn);
+      }
+      return;
+    }
+
+    if (ev.phase === "STAGING_AT_ORIGIN") {
+      rec.dispatchPhase = "STAGING_AT_ORIGIN";
+      rec.returningToDepot = false;
+      rec.isReturning = false;
+      this.applyActiveLeg(rec);
+      rec.progressKm = 0;
+      rec.currentStopOrder = rec.stops[0]?.stopOrder ?? 1;
+      rec.remainingDwellSec = 0;
+      rec.haltedAtTerminalAfterDwell = false;
+      rec.status = "IDLE";
+      return;
+    }
+
+    if (ev.phase === "IN_SERVICE") {
+      rec.dispatchPhase = "IN_SERVICE";
+      rec.returningToDepot = false;
+      rec.isReturning = false;
+      this.applyActiveLeg(rec);
+      const frac = isInitialSeed && ev.legFraction !== null ? ev.legFraction : 0;
+      rec.progressKm = frac * rec.indexed.totalDistanceKm;
+      const nextAhead =
+        rec.stops.find((s) => s.distanceFromStartKm > rec.progressKm + PROGRESS_EPSILON_KM) ??
+        rec.stops[rec.stops.length - 1];
+      rec.currentStopOrder = nextAhead?.stopOrder ?? rec.stops[1]?.stopOrder ?? 1;
+      rec.remainingDwellSec = 0;
+      rec.haltedAtTerminalAfterDwell = false;
+      rec.status = "RUNNING";
+      if (isInitialSeed) {
+        const burn = resolveFuelBurnPctPerKm(rec.trip.fuelCostPerKm) * rec.progressKm;
+        rec.internalFuelLevelPct = Math.max(AUTO_REFUEL_LOW_THRESHOLD_PCT, FULL_FUEL_PCT - burn);
+      }
+      return;
+    }
+
+    if (ev.phase === "RETURNING_TO_DEPOT") {
+      rec.hasCompletedCurrentTrip = true;
+      rec.dispatchPhase = "RETURNING_TO_DEPOT";
+      rec.returningToDepot = true;
+      rec.isReturning = true;
+      this.applyActiveLeg(rec);
+      const frac = isInitialSeed && ev.legFraction !== null ? ev.legFraction : 0;
+      rec.progressKm = frac * rec.indexed.totalDistanceKm;
+      rec.currentStopOrder = rec.stops[rec.stops.length - 1]?.stopOrder ?? 1;
+      rec.remainingDwellSec = 0;
+      rec.haltedAtTerminalAfterDwell = false;
+      rec.status = "RUNNING";
+      if (rec.internalFuelLevelPct < AUTO_REFUEL_LOW_THRESHOLD_PCT) {
+        rec.internalFuelLevelPct = FULL_FUEL_PCT;
+      }
+    }
+  }
+
   public syncActiveTrips(
     incoming: readonly WorkerTripInput[],
     options: { dataSourceMode?: DataSourceMode; nowMs?: number } = {},
   ): void {
     const nowMs = options.nowMs ?? Date.now();
+    if (this.realWorldMode) {
+      this.simulatedEpochMs = nowMs;
+    }
     if (options.dataSourceMode) {
       this.dataSourceMode = options.dataSourceMode;
     }
 
     const nextIds = new Set<string>();
 
-    for (const item of incoming) {
+    for (let itemIndex = 0; itemIndex < incoming.length; itemIndex += 1) {
+      const item = incoming[itemIndex];
       const { trip, geometry } = item;
       if (geometry.coordinates.length === 0) continue;
 
       nextIds.add(trip.tripId);
       const { forwardLeg, returnLeg } = this.buildVehicleLegs(item);
       const scheduleWindows = this.resolveScheduleWindows(item, forwardLeg);
+      const realWorldTimeline = trip.isStandby
+        ? null
+        : buildRealWorldTripTimeline({
+            departureTimeIso: trip.departureTime,
+            firstStop: forwardLeg.stops[0],
+            forwardDistanceKm: forwardLeg.indexed.totalDistanceKm,
+            returnDistanceKm: returnLeg.indexed.totalDistanceKm,
+            avgSpeedKmh: trip.avgSpeedKmh,
+            stopCount: forwardLeg.stops.length,
+          });
+      const depotBayPose = computeFptuDepotBayPose(
+        resolveDepotBayIndex(trip.vehicleCode, itemIndex),
+      );
       const existing = this.vehicles.get(trip.tripId);
 
       if (existing) {
@@ -675,6 +842,8 @@ export class SimulationEngine {
         existing.forwardLeg = forwardLeg;
         existing.returnLeg = returnLeg;
         existing.scheduleWindows = scheduleWindows;
+        existing.realWorldTimeline = realWorldTimeline;
+        existing.depotBayPose = depotBayPose;
         this.applyActiveLeg(existing);
         existing.initialFuelLevelPct = clampFuel(trip.fuelLevelPct);
         existing.progressKm = Math.max(
@@ -703,7 +872,7 @@ export class SimulationEngine {
             ).stopOrder;
           }
         }
-        this.evaluateVehicleSchedule(existing);
+        this.evaluateVehicleSchedule(existing, false);
         this.refreshVehicleOutput(existing, nowMs);
       } else {
         const firstStopOrder = forwardLeg.stops[0]?.stopOrder ?? 1;
@@ -715,6 +884,10 @@ export class SimulationEngine {
           returnLeg,
           isReturning: false,
           returningToDepot: false,
+          dispatchPhase: trip.isStandby ? "STANDBY_DEPOT" : "DEPOT_IDLE",
+          realWorldTimeline,
+          depotBayPose,
+          hasCompletedCurrentTrip: false,
           scheduleWindows,
           manualOverride: null,
           manualOverrideSlotKey: null,
@@ -739,12 +912,12 @@ export class SimulationEngine {
             vehicleCode: trip.vehicleCode,
             routeCode: forwardLeg.routeCode,
             routeName: forwardLeg.routeName,
-            lat: forwardLeg.stops[0]?.lat ?? 0,
-            lng: forwardLeg.stops[0]?.lng ?? 0,
+            lat: this.realWorldMode ? depotBayPose.lat : (forwardLeg.stops[0]?.lat ?? 0),
+            lng: this.realWorldMode ? depotBayPose.lng : (forwardLeg.stops[0]?.lng ?? 0),
             speedKmh: 0,
             fuelLevelPct: formatFuelPct(initialFuel),
             currentStopOrder: firstStopOrder,
-            headingDeg: 0,
+            headingDeg: this.realWorldMode ? depotBayPose.headingDeg : 0,
             nextStopName: forwardLeg.stops[1]?.name ?? null,
             status: "IDLE",
             remainingDwellSec: 0,
@@ -755,9 +928,14 @@ export class SimulationEngine {
             lowFuelWarning: formatFuelPct(initialFuel) < LOW_FUEL_WARNING_THRESHOLD_PCT,
             etaToNextStopSec: null,
             updatedAtMs: nowMs,
+            dispatchPhase: trip.isStandby ? "STANDBY_DEPOT" : "DEPOT_IDLE",
+            isStandby: Boolean(trip.isStandby),
+            departureTimeIso: trip.isStandby ? null : trip.departureTime,
+            secondsUntilDeparture: null,
+            depotBayIndex: depotBayPose.bayIndex,
           },
         };
-        this.evaluateVehicleSchedule(record);
+        this.evaluateVehicleSchedule(record, true);
         this.refreshVehicleOutput(record, nowMs);
         this.vehicles.set(trip.tripId, record);
       }
@@ -918,7 +1096,9 @@ export class SimulationEngine {
     const dtRealSec = clampDtRealSec(rawDtRealSec);
     const dtSimSec = dtRealSec * this.timeScale;
 
-    if (dtSimSec > 0) {
+    if (this.realWorldMode) {
+      this.simulatedEpochMs = nowMs;
+    } else if (dtSimSec > 0) {
       this.simulatedEpochMs += dtSimSec * 1000;
     }
 
@@ -958,6 +1138,18 @@ export class SimulationEngine {
   public getActivePingPayloads(): TelemetryPingPayload[] {
     const pings: TelemetryPingPayload[] = [];
     for (const rec of this.vehicles.values()) {
+      if (rec.trip.isStandby) continue;
+      if (this.realWorldMode) {
+        if (
+          rec.dispatchPhase === "DEADHEAD_TO_ORIGIN" ||
+          rec.dispatchPhase === "STAGING_AT_ORIGIN" ||
+          rec.dispatchPhase === "IN_SERVICE" ||
+          rec.dispatchPhase === "RETURNING_TO_DEPOT"
+        ) {
+          pings.push(toTelemetryPingPayload(rec.output));
+        }
+        continue;
+      }
       if (rec.status === "RUNNING" || rec.status === "DWELLING") {
         pings.push(toTelemetryPingPayload(rec.output));
       }
@@ -1008,7 +1200,27 @@ export class SimulationEngine {
         const isTerminal = stopIdx === -1 || stopIdx >= rec.stops.length - 1;
 
         if (isTerminal) {
-          if (!this.autoLoop) {
+          if (this.realWorldMode) {
+            rec.hasCompletedCurrentTrip = true;
+            if (rec.internalFuelLevelPct < AUTO_REFUEL_LOW_THRESHOLD_PCT) {
+              rec.internalFuelLevelPct = FULL_FUEL_PCT;
+            }
+            if (rec.realWorldTimeline?.startsAtFptu) {
+              // OUT trip ended at outer terminal: drive empty back to FPTU Campus depot
+              rec.dispatchPhase = "RETURNING_TO_DEPOT";
+              rec.returningToDepot = true;
+              rec.isReturning = true;
+              this.applyActiveLeg(rec);
+              rec.progressKm = 0;
+              rec.currentStopOrder = rec.stops[rec.stops.length - 1]?.stopOrder ?? 1;
+              rec.remainingDwellSec = 0;
+              rec.haltedAtTerminalAfterDwell = false;
+              rec.status = "RUNNING";
+            } else {
+              // IN trip ended right at FPTU Campus: park in depot bay & auto-refuel 100%
+              this.parkAtOriginDepot(rec);
+            }
+          } else if (!this.autoLoop) {
             rec.status = "COMPLETED";
             rec.haltedAtTerminalAfterDwell = false;
           } else if (rec.internalFuelLevelPct > 0) {
@@ -1103,6 +1315,26 @@ export class SimulationEngine {
       rec.internalFuelLevelPct = remainingFuel <= FUEL_ZERO_EPSILON ? 0 : remainingFuel;
 
       const isTerminal = targetStopIndex === rec.stops.length - 1;
+      if (this.realWorldMode && rec.dispatchPhase === "DEADHEAD_TO_ORIGIN" && isTerminal) {
+        // Reached the origin stop of an IN trip: stage & wait until exact departureTime
+        rec.isReturning = false;
+        this.applyActiveLeg(rec);
+        rec.progressKm = 0;
+        rec.currentStopOrder = rec.stops[0]?.stopOrder ?? 1;
+        rec.remainingDwellSec = 0;
+        rec.haltedAtTerminalAfterDwell = false;
+        const departureMs = rec.realWorldTimeline?.departureMs ?? Infinity;
+        if (this.simulatedEpochMs >= departureMs) {
+          rec.dispatchPhase = "IN_SERVICE";
+          rec.currentStopOrder = rec.stops[1]?.stopOrder ?? rec.stops[0]?.stopOrder ?? 1;
+          rec.status = "RUNNING";
+        } else {
+          rec.dispatchPhase = "STAGING_AT_ORIGIN";
+          rec.status = "IDLE";
+        }
+        return;
+      }
+
       if (rec.returningToDepot && isTerminal) {
         this.parkAtOriginDepot(rec);
         return;
@@ -1261,28 +1493,54 @@ export class SimulationEngine {
         })
       : null;
 
+    const isParkedAtFptuDepot =
+      this.realWorldMode &&
+      (rec.dispatchPhase === "STANDBY_DEPOT" || rec.dispatchPhase === "DEPOT_IDLE");
+
+    const outputLat = isParkedAtFptuDepot ? rec.depotBayPose.lat : rec.sample.lat;
+    const outputLng = isParkedAtFptuDepot ? rec.depotBayPose.lng : rec.sample.lng;
+    const outputHeading = isParkedAtFptuDepot
+      ? rec.depotBayPose.headingDeg
+      : rec.sample.headingDeg;
+
     const scheduleEval = evaluateScheduleAtEpoch(rec.scheduleWindows, this.simulatedEpochMs);
     const scheduledWindowLabel = scheduleEval.activeWindow
       ? formatScheduleWindowLabel(scheduleEval.activeWindow)
       : scheduleEval.nextWindow
         ? formatScheduleWindowLabel(scheduleEval.nextWindow)
         : null;
-    const nextDepartureTimeLabel = scheduleEval.nextWindow
+
+    let secondsUntilDeparture: number | null = null;
+    let nextDepartureTimeLabel = scheduleEval.nextWindow
       ? formatUtc7MinuteOfDay(scheduleEval.nextWindow.startMin)
       : null;
+
+    if (this.realWorldMode && rec.realWorldTimeline && !rec.trip.isStandby) {
+      const depMs = rec.realWorldTimeline.departureMs;
+      const depMinUtc7 = Math.floor((((depMs + 7 * 3600_000) / 60_000) % 1440 + 1440) % 1440);
+      nextDepartureTimeLabel = formatUtc7MinuteOfDay(depMinUtc7);
+      if (
+        rec.dispatchPhase === "DEPOT_IDLE" ||
+        rec.dispatchPhase === "DEADHEAD_TO_ORIGIN" ||
+        rec.dispatchPhase === "STAGING_AT_ORIGIN"
+      ) {
+        const deltaSec = Math.round((depMs - this.simulatedEpochMs) / 1000);
+        secondsUntilDeparture = deltaSec > 0 ? deltaSec : 0;
+      }
+    }
 
     rec.output = {
       tripId: rec.trip.tripId,
       vehicleCode: rec.trip.vehicleCode,
       routeCode: rec.routeCode,
       routeName: rec.routeName,
-      lat: rec.sample.lat,
-      lng: rec.sample.lng,
-      speedKmh,
+      lat: outputLat,
+      lng: outputLng,
+      speedKmh: isParkedAtFptuDepot ? 0 : speedKmh,
       fuelLevelPct: formattedFuel,
       currentStopOrder: rec.currentStopOrder,
-      headingDeg: rec.sample.headingDeg,
-      nextStopName: nextStop?.name ?? null,
+      headingDeg: outputHeading,
+      nextStopName: rec.trip.isStandby ? null : (nextStop?.name ?? null),
       status: rec.status,
       remainingDwellSec,
       progressKm: rec.progressKm,
@@ -1295,6 +1553,11 @@ export class SimulationEngine {
       returningToDepot: rec.returningToDepot,
       scheduledWindowLabel,
       nextDepartureTimeLabel,
+      dispatchPhase: rec.dispatchPhase,
+      isStandby: Boolean(rec.trip.isStandby),
+      departureTimeIso: rec.trip.isStandby ? null : rec.trip.departureTime,
+      secondsUntilDeparture,
+      depotBayIndex: rec.depotBayPose.bayIndex,
     };
   }
 

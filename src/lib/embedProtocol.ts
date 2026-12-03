@@ -1,7 +1,9 @@
-import type { VehicleSimState } from "@/types/telemetry";
+import type { PassengerStopMetrics } from "@/engine/eta";
+import type { VehicleRunStatus, VehicleSimState } from "@/types/telemetry";
 
 export const EMBED_POSTMESSAGE_SOURCE = "gps-bus-embed" as const;
 export const EMBED_POSTMESSAGE_TYPE = "GPS_BUS_TELEMETRY_UPDATE" as const;
+export const EMBED_PASSENGER_PROGRESS_TYPE = "GPS_BUS_PASSENGER_PROGRESS" as const;
 export const EMBED_STOP_SELECTED_TYPE = "GPS_BUS_STOP_SELECTED" as const;
 export const EMBED_ROUTE_SELECTED_TYPE = "GPS_BUS_ROUTE_SELECTED" as const;
 export const EMBED_ROUTE_SYNC_SOURCE = "fbus-parent" as const;
@@ -91,6 +93,24 @@ export interface EmbedTelemetryMessage {
   type: typeof EMBED_POSTMESSAGE_TYPE;
   timestamp: string;
   vehicles: EmbedTelemetryMessageVehicle[];
+}
+
+export interface EmbedPassengerProgressPayload extends PassengerStopMetrics {
+  tripId: string;
+  vehicleCode: string;
+  routeCode: string;
+  status: VehicleRunStatus;
+  speedKmh: number;
+  fuelLevelPct: number;
+  currentStopOrder: number;
+  departureTimeIso: string | null;
+}
+
+export interface EmbedPassengerProgressMessage {
+  source: typeof EMBED_POSTMESSAGE_SOURCE;
+  type: typeof EMBED_PASSENGER_PROGRESS_TYPE;
+  timestamp: string;
+  progress: EmbedPassengerProgressPayload;
 }
 
 export function filterEmbedVehicles(

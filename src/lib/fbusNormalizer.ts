@@ -1,6 +1,8 @@
-import { resolveCanonicalLocationId } from "@/data/thuduc-stops";
+import { resolveCanonicalLocationId, THUDUC_STOPS_BY_ID } from "@/data/thuduc-stops";
+import { computeFptuDepotBayPose, resolveDepotBayIndex } from "@/engine/depot";
 import type {
   ActiveTrip,
+  FleetVehicleCatalogItem,
   StopKind,
   TelemetryPingPayload,
   TripStop,
@@ -53,6 +55,7 @@ export type FbusRequestTargetResult =
 export interface NormalizedActiveTripsResult {
   trips: ActiveTrip[];
   allTrips: ActiveTrip[];
+  vehicles: FleetVehicleCatalogItem[];
   fetchedAtIso: string;
 }
 
@@ -400,6 +403,104 @@ export function deduplicateTripsByVehicle(
   );
 }
 
+function extractRawVehicleArray(rawPayload: unknown): unknown[] {
+  const obj = asRecord(rawPayload);
+  if (!obj) return [];
+  if (Array.isArray(obj.vehicles)) return obj.vehicles;
+  const nestedData = asRecord(obj.data);
+  if (nestedData && Array.isArray(nestedData.vehicles)) return nestedData.vehicles;
+  return [];
+}
+
+function normalizeCatalogVehicle(raw: unknown): FleetVehicleCatalogItem | null {
+  const obj = asRecord(raw);
+  if (!obj) return null;
+
+  const vehicleCode = readNonEmptyString(obj.vehicleCode ?? obj.busCode);
+  if (!vehicleCode) return null;
+
+  const id = readNonEmptyString(obj.id) ?? `veh-${vehicleCode}`;
+  const licensePlate = readNonEmptyString(obj.licensePlate);
+  const rawCapacity = readFiniteNumber(obj.capacity);
+  const capacity = rawCapacity !== null && rawCapacity > 0 ? Math.round(rawCapacity) : 45;
+  const rawAvgSpeed = readFiniteNumber(obj.avgSpeedKmh);
+  const avgSpeedKmh = rawAvgSpeed !== null && rawAvgSpeed > 0 ? rawAvgSpeed : DEFAULT_AVG_SPEED_KMH;
+  const rawFuelCost = readFiniteNumber(obj.fuelCostPerKm);
+  const fuelCostPerKm =
+    rawFuelCost !== null && rawFuelCost > 0 ? rawFuelCost : DEFAULT_FUEL_COST_PER_KM;
+  const rawFuelLevel = readFiniteNumber(obj.fuelLevelPct);
+  const fuelLevelPct =
+    rawFuelLevel !== null
+      ? Math.max(0, Math.min(100, rawFuelLevel))
+      : DEFAULT_FUEL_LEVEL_PCT;
+
+  return {
+    id,
+    vehicleCode,
+    licensePlate,
+    capacity,
+    avgSpeedKmh,
+    fuelCostPerKm,
+    fuelLevelPct,
+  };
+}
+
+/**
+ * Creates synthetic standby ActiveTrip entries parked neatly at FPTU Campus for any active DB
+ * vehicles that currently have no assigned OPEN/DEPARTED trip (e.g. standby buses 19, 20).
+ */
+export function buildStandbyTripsForUnassignedVehicles(
+  catalogVehicles: readonly FleetVehicleCatalogItem[],
+  assignedVehicleCodes: ReadonlySet<string>,
+  nowIso = new Date().toISOString(),
+): ActiveTrip[] {
+  const fptuStop = THUDUC_STOPS_BY_ID["LOC-FPTU"];
+  const standbyTrips: ActiveTrip[] = [];
+
+  for (let i = 0; i < catalogVehicles.length; i += 1) {
+    const veh = catalogVehicles[i];
+    const key = veh.vehicleCode.trim().toLowerCase();
+    if (!key || assignedVehicleCodes.has(key)) continue;
+
+    const bayIdx = resolveDepotBayIndex(veh.vehicleCode, i);
+    const bayPose = computeFptuDepotBayPose(bayIdx);
+
+    standbyTrips.push({
+      tripId: `standby-vehicle-${veh.vehicleCode.trim()}`,
+      routeCode: "FPTU-DEPOT",
+      routeName: "Bãi xe dự phòng FPTU Campus",
+      vehicleCode: veh.vehicleCode.trim(),
+      avgSpeedKmh: veh.avgSpeedKmh,
+      fuelCostPerKm: veh.fuelCostPerKm,
+      fuelLevelPct: veh.fuelLevelPct > 0 ? veh.fuelLevelPct : DEFAULT_FUEL_LEVEL_PCT,
+      departureTime: nowIso,
+      isStandby: true,
+      stops: [
+        {
+          stopOrder: 1,
+          locationId: fptuStop.locationId,
+          name: fptuStop.name,
+          kind: "CAMPUS",
+          lat: bayPose.lat,
+          lng: bayPose.lng,
+          distanceFromStartKm: 0,
+        },
+        {
+          stopOrder: 2,
+          locationId: fptuStop.locationId,
+          name: fptuStop.name,
+          kind: "CAMPUS",
+          lat: bayPose.lat,
+          lng: bayPose.lng,
+          distanceFromStartKm: 0,
+        },
+      ],
+    });
+  }
+
+  return standbyTrips;
+}
+
 export function normalizeActiveTripsResponse(
   rawPayload: unknown,
   nowMs = Date.now(),
@@ -427,8 +528,21 @@ export function normalizeActiveTripsResponse(
     return a.tripId.localeCompare(b.tripId);
   });
 
+  const rawVehicles = extractRawVehicleArray(rawPayload);
+  const seenVehicleCodes = new Set<string>();
+  const vehicles: FleetVehicleCatalogItem[] = [];
+  for (const rawVeh of rawVehicles) {
+    const normalizedVeh = normalizeCatalogVehicle(rawVeh);
+    if (!normalizedVeh) continue;
+    const key = normalizedVeh.vehicleCode.toLowerCase();
+    if (seenVehicleCodes.has(key)) continue;
+    seenVehicleCodes.add(key);
+    vehicles.push(normalizedVeh);
+  }
+  vehicles.sort((a, b) => compareVehicleCode(a.vehicleCode, b.vehicleCode));
+
   const trips = deduplicateTripsByVehicle(allTrips, nowMs);
-  return { trips, allTrips, fetchedAtIso };
+  return { trips, allTrips, vehicles, fetchedAtIso };
 }
 
 // Validates all 8 F-BUS telemetry ping fields, explicitly allowing 0.0 for speed/fuel/heading
