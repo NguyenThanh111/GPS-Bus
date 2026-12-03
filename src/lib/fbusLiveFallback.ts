@@ -1,8 +1,10 @@
 import { buildRouteKey } from "@/data/thuduc-stops";
 import {
+  computeFptuDepotBayPose,
   FPTU_DEPOT_HEADING_DEG,
   FPTU_DEPOT_LAT,
   FPTU_DEPOT_LNG,
+  resolveDepotBayIndex,
 } from "@/engine/depot";
 import { calculateEtaToStop } from "@/engine/eta";
 import {
@@ -13,6 +15,7 @@ import {
 } from "@/engine/polyline";
 import { isRushHour } from "@/engine/rushHour";
 import {
+  buildStandbyTripsForUnassignedVehicles,
   normalizeActiveTripsResponse,
   resolveFbusRequestTarget,
 } from "@/lib/fbusNormalizer";
@@ -32,6 +35,7 @@ import type {
 
 const LIVE_FALLBACK_TIMEOUT_MS = 4500;
 const LIVE_FALLBACK_CACHE_TTL_MS = 350;
+const VEHICLE_CATALOG_CACHE_TTL_MS = 60_000;
 const LOW_FUEL_PCT = 15;
 export const STALE_TELEMETRY_MS = 90_000;
 const POLYLINE_PROJECTION_MAX_OFFSET_KM = 0.15;
@@ -60,8 +64,14 @@ interface CachedFallback {
   fetchedAtMs: number;
 }
 
+interface CachedVehicleCatalog {
+  vehicles: unknown[];
+  fetchedAtMs: number;
+}
+
 declare global {
   var __gpsBusFbusLiveFallback: CachedFallback | undefined;
+  var __gpsBusFbusVehicleCatalog: CachedVehicleCatalog | undefined;
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -440,11 +450,69 @@ export function buildFleetSnapshotFromFbusPayload(
     });
   }
 
+  const nowIso = new Date(nowMs).toISOString();
+
+  // Include unassigned active DB vehicles (e.g. spare Xe 19, Xe 20) as STANDBY_DEPOT
+  // parked neatly at FPTU Campus bays; as soon as a real trip is assigned, they switch automatically.
+  if (normalized.vehicles.length > 0) {
+    const assignedCodes = new Set(
+      vehicles.map((v) => v.vehicleCode.trim().toLowerCase()),
+    );
+    const standbyTrips = buildStandbyTripsForUnassignedVehicles(
+      normalized.vehicles,
+      assignedCodes,
+      nowIso,
+    );
+    for (let i = 0; i < standbyTrips.length; i += 1) {
+      const standby = standbyTrips[i];
+      const bayIdx = resolveDepotBayIndex(standby.vehicleCode, vehicles.length + i);
+      const bayPose = computeFptuDepotBayPose(bayIdx);
+
+      routes.push({
+        tripId: standby.tripId,
+        routeCode: standby.routeCode,
+        routeName: standby.routeName,
+        stops: standby.stops,
+      });
+
+      vehicles.push({
+        tripId: standby.tripId,
+        vehicleCode: standby.vehicleCode,
+        routeCode: standby.routeCode,
+        routeName: standby.routeName,
+        lat: bayPose.lat,
+        lng: bayPose.lng,
+        speedKmh: 0,
+        fuelLevelPct: standby.fuelLevelPct,
+        currentStopOrder: 1,
+        headingDeg: bayPose.headingDeg,
+        nextStopName: null,
+        status: "IDLE",
+        remainingDwellSec: 0,
+        progressKm: 0,
+        totalDistanceKm: 0,
+        manualTrafficJam: false,
+        inRushHourHotspotId: null,
+        lowFuelWarning: standby.fuelLevelPct <= LOW_FUEL_PCT,
+        etaToNextStopSec: null,
+        updatedAtMs: nowMs,
+        dispatchPhase: "STANDBY_DEPOT",
+        isStandby: true,
+        departureTimeIso: null,
+        secondsUntilDeparture: null,
+        depotBayIndex: bayPose.bayIndex,
+      });
+    }
+  }
+
   if (vehicles.length === 0) {
     return null;
   }
 
-  const nowIso = new Date(nowMs).toISOString();
+  vehicles.sort((a, b) =>
+    a.vehicleCode.localeCompare(b.vehicleCode, undefined, { numeric: true, sensitivity: "base" }),
+  );
+
   return {
     writerId: "fbus-backend-live",
     simulatedTimeIso: nowIso,
@@ -479,6 +547,28 @@ async function fetchJsonWithTimeout(
   }
 }
 
+async function resolveCachedVehicleCatalog(
+  baseUrl: string,
+  headers: Record<string, string>,
+  nowMs: number,
+): Promise<unknown[]> {
+  const cached = globalThis.__gpsBusFbusVehicleCatalog;
+  if (cached && nowMs - cached.fetchedAtMs < VEHICLE_CATALOG_CACHE_TTL_MS) {
+    return cached.vehicles;
+  }
+
+  const activeRes = await fetchJsonWithTimeout(
+    `${baseUrl}/api/telemetry/active-trips`,
+    headers,
+  );
+  const rawVehicles = asRecord(activeRes?.data)?.vehicles;
+  const vehicles = Array.isArray(rawVehicles) ? rawVehicles : [];
+  if (vehicles.length > 0) {
+    globalThis.__gpsBusFbusVehicleCatalog = { vehicles, fetchedAtMs: nowMs };
+  }
+  return vehicles;
+}
+
 export async function fetchFbusLiveFallbackSnapshot(
   nowMs = Date.now(),
 ): Promise<FleetSnapshot | null> {
@@ -497,30 +587,32 @@ export async function fetchFbusLiveFallbackSnapshot(
     headers["X-Telemetry-Key"] = target.telemetryKey;
   }
 
-  // Prefer shared F-BUS DB live-fleet endpoints (`/api/trips/live` & `/api/telemetry/live-fleet`);
+  // Prefer `/api/telemetry/live-fleet` (authenticated via X-Telemetry-Key, avoids 401 on JWT-protected /api/trips/live);
   // fall back to `/api/telemetry/active-trips` if running against an older backend release.
   let payload: unknown = null;
-  const publicLiveRes = await fetchJsonWithTimeout(
-    `${target.baseUrl}/api/trips/live`,
-    { Accept: "application/json" },
+  const liveFleetRes = await fetchJsonWithTimeout(
+    `${target.baseUrl}/api/telemetry/live-fleet`,
+    headers,
   );
-  if (publicLiveRes && publicLiveRes.status === 200 && publicLiveRes.data !== null) {
-    payload = publicLiveRes.data;
+  if (liveFleetRes && liveFleetRes.status === 200 && liveFleetRes.data !== null) {
+    const obj = asRecord(liveFleetRes.data);
+    if (obj && (!Array.isArray(obj.vehicles) || obj.vehicles.length === 0)) {
+      // Older backend release without `vehicles` on live-fleet: merge cached catalog so Xe 19 & 20 are always visible
+      const catalog = await resolveCachedVehicleCatalog(target.baseUrl, headers, nowMs);
+      payload = catalog.length > 0 ? { ...obj, vehicles: catalog } : obj;
+    } else {
+      if (obj && Array.isArray(obj.vehicles) && obj.vehicles.length > 0) {
+        globalThis.__gpsBusFbusVehicleCatalog = { vehicles: obj.vehicles, fetchedAtMs: nowMs };
+      }
+      payload = liveFleetRes.data;
+    }
   } else {
-    const liveFleetRes = await fetchJsonWithTimeout(
-      `${target.baseUrl}/api/telemetry/live-fleet`,
+    const activeRes = await fetchJsonWithTimeout(
+      `${target.baseUrl}/api/telemetry/active-trips`,
       headers,
     );
-    if (liveFleetRes && liveFleetRes.status === 200 && liveFleetRes.data !== null) {
-      payload = liveFleetRes.data;
-    } else {
-      const activeRes = await fetchJsonWithTimeout(
-        `${target.baseUrl}/api/telemetry/active-trips`,
-        headers,
-      );
-      if (activeRes && activeRes.status === 200 && activeRes.data !== null) {
-        payload = activeRes.data;
-      }
+    if (activeRes && activeRes.status === 200 && activeRes.data !== null) {
+      payload = activeRes.data;
     }
   }
 

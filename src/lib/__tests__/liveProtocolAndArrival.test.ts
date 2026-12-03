@@ -481,4 +481,115 @@ describe("Live GPS <-> F-BUS protocol, OSRM arrival, staleness & production stor
       "LOC-MKCNC>LOC-FPTU",
     );
   });
+
+  it("includes spare Xe 19 and Xe 20 as STANDBY_DEPOT when unassigned and immediately runs them when assigned a trip", () => {
+    const nowMs = Date.parse("2026-12-03T15:02:00.000Z");
+    const catalog = [
+      {
+        id: "v17",
+        vehicleCode: "17",
+        licensePlate: "51B-203.17",
+        capacity: 16,
+        avgSpeedKmh: 44.6,
+        fuelCostPerKm: 2800,
+        fuelLevelPct: 90,
+      },
+      {
+        id: "v19",
+        vehicleCode: "19",
+        licensePlate: "51B-203.19",
+        capacity: 45,
+        avgSpeedKmh: 38,
+        fuelCostPerKm: 4200,
+        fuelLevelPct: 98,
+      },
+      {
+        id: "v20",
+        vehicleCode: "20",
+        licensePlate: "51B-203.20",
+        capacity: 29,
+        avgSpeedKmh: 40,
+        fuelCostPerKm: 3200,
+        fuelLevelPct: 98,
+      },
+    ];
+
+    // 1. Unassigned Xe 19 & 20 -> appear as STANDBY_DEPOT parked at FPTU Campus bays
+    const standbySnap = buildFleetSnapshotFromFbusPayload(
+      {
+        trips: [
+          {
+            tripId: "xe17-t1",
+            routeCode: "FB-04-IN",
+            routeName: "Feeder Ga Metro Khu CNC -> FPTU Campus",
+            vehicleCode: "17",
+            avgSpeedKmh: 44.6,
+            fuelCostPerKm: 2800,
+            lat: 10.8411,
+            lng: 106.8099,
+            hasLiveTelemetry: false,
+            status: "IDLE",
+            dispatchPhase: "DEPOT_IDLE",
+            departureTime: "2026-12-03T18:00:00.000Z",
+            stops: makeFb04InTrip("xe17-t1", "2026-12-03T18:00:00.000Z").stops,
+          },
+        ],
+        vehicles: catalog,
+      },
+      nowMs,
+    )!;
+
+    expect(standbySnap.vehicles.map((v) => v.vehicleCode)).toEqual(["17", "19", "20"]);
+    const xe19Standby = standbySnap.vehicles.find((v) => v.vehicleCode === "19")!;
+    const xe20Standby = standbySnap.vehicles.find((v) => v.vehicleCode === "20")!;
+    expect(xe19Standby.dispatchPhase).toBe("STANDBY_DEPOT");
+    expect(xe19Standby.isStandby).toBe(true);
+    expect(xe20Standby.dispatchPhase).toBe("STANDBY_DEPOT");
+    expect(xe20Standby.isStandby).toBe(true);
+
+    // 2. As soon as Admin dispatches Xe 19 to a live backup trip -> leaves STANDBY_DEPOT & starts running + pinging
+    const xe19Trip: ActiveTrip = {
+      ...makeFb04InTrip("xe19-backup-trip", "2026-12-03T15:00:00.000Z"),
+      vehicleCode: "19",
+      avgSpeedKmh: 38,
+    };
+    const geom = getCachedRouteGeometry("LOC-MKCNC>LOC-FPTU")!;
+
+    const scheduledWithBackup = resolveScheduledLiveTripsAtEpoch(
+      [xe19Trip],
+      [xe19Trip],
+      catalog,
+      {},
+      nowMs,
+      true,
+      { activeVehicles: [xe19Standby] },
+    );
+    expect(scheduledWithBackup.find((t) => t.vehicleCode === "19")?.tripId).toBe(
+      "xe19-backup-trip",
+    );
+    expect(scheduledWithBackup.find((t) => t.vehicleCode === "19")?.isStandby).toBeFalsy();
+    expect(scheduledWithBackup.find((t) => t.vehicleCode === "20")?.isStandby).toBe(true);
+
+    const engine = new SimulationEngine({
+      realWorldMode: true,
+      initialSimulatedEpochMs: nowMs,
+      enableSpeedVariation: false,
+      enableTrafficLights: false,
+    });
+    engine.syncActiveTrips(
+      [
+        {
+          trip: { ...xe19Trip, stops: applyGeometryStopDistances(xe19Trip.stops, geom) },
+          geometry: geom,
+        },
+      ],
+      { dataSourceMode: "LIVE", nowMs },
+    );
+    const xe19Live = engine.getVehicleState("xe19-backup-trip")!;
+    expect(xe19Live.status).toBe("RUNNING");
+    expect(xe19Live.dispatchPhase).toBe("IN_SERVICE");
+    expect(xe19Live.isStandby).toBe(false);
+    expect(xe19Live.speedKmh).toBeGreaterThan(30);
+    expect(engine.getActivePingPayloads().some((p) => p.tripId === "xe19-backup-trip")).toBe(true);
+  });
 });

@@ -50,7 +50,7 @@ import type {
 } from "@/types/telemetry";
 import type { RouteGeometry } from "@/types/transit";
 
-export const LIVE_ACTIVE_TRIPS_POLL_MS = 60_000;
+export const LIVE_ACTIVE_TRIPS_POLL_MS = 15_000;
 const BROADCAST_THROTTLE_MS = 400;
 const INITIAL_SSR_EPOCH_ISO = "2026-12-03T02:00:00.000Z"; // 09:00:00 UTC+7 (deterministic SSR default)
 
