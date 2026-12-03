@@ -357,11 +357,67 @@ describe("Live GPS <-> F-BUS protocol, OSRM arrival, staleness & production stor
     expect(xe02.status).toBe("IDLE");
     expect(xe02.dispatchPhase).toBe("DEPOT_IDLE");
     expect(xe02.speedKmh).toBe(0);
+    expect(xe02.lat).toBeCloseTo(10.8411, 4);
+    expect(xe02.lng).toBeCloseTo(106.8099, 4);
 
     expect(xe03.status).toBe("RUNNING");
     expect(xe03.speedKmh).toBe(0);
     expect(xe03.etaToNextStopSec).not.toBeNull();
     expect(xe03.etaToNextStopSec!).toBeGreaterThan(0);
+  });
+
+  it("preserves FPTU Campus depot coordinates when F-BUS backend returns DEPOT_IDLE for IN routes (Xe 17 FB-04-IN)", () => {
+    const nowMs = Date.parse("2026-12-03T16:21:43.000Z");
+    const payload = {
+      trips: [
+        {
+          tripId: "xe17-depot-idle",
+          routeCode: "FB-04-IN",
+          routeName: "Feeder Ga Metro Khu CNC -> FPTU Campus",
+          vehicleCode: "17",
+          avgSpeedKmh: 44.6,
+          fuelCostPerKm: 2800,
+          lat: 10.8411,
+          lng: 106.8099,
+          speedKmh: null,
+          fuelLevelPct: 90,
+          currentStopOrder: 1,
+          headingDeg: 0,
+          hasLiveTelemetry: false,
+          status: "IDLE",
+          dispatchPhase: "DEPOT_IDLE",
+          departureTime: "2026-12-03T23:55:00.000Z",
+          telemetryUpdatedAt: null,
+          stops: [
+            {
+              stopOrder: 1,
+              locationId: "LOC-MKCNC",
+              name: "Ga Metro Khu CNC",
+              kind: "METRO_STATION",
+              lat: 10.8589894,
+              lng: 106.7888364,
+              distanceFromStartKm: 0,
+            },
+            {
+              stopOrder: 2,
+              locationId: "LOC-FPTU",
+              name: "FPTU Campus",
+              kind: "CAMPUS",
+              lat: 10.8411,
+              lng: 106.8099,
+              distanceFromStartKm: 3.5,
+            },
+          ],
+        },
+      ],
+    };
+
+    const snap = buildFleetSnapshotFromFbusPayload(payload, nowMs)!;
+    const xe17 = snap.vehicles[0];
+    expect(xe17.status).toBe("IDLE");
+    expect(xe17.dispatchPhase).toBe("DEPOT_IDLE");
+    expect(xe17.lat).toBeCloseTo(10.8411, 4);
+    expect(xe17.lng).toBeCloseTo(106.8099, 4);
   });
 
   it("never uses memory storage on production when Redis is not configured", async () => {
