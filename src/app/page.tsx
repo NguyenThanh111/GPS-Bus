@@ -1,11 +1,14 @@
 "use client";
 
-import { Layers, LocateFixed, Navigation, Pause, Play } from "lucide-react";
+import { Layers, LocateFixed, Navigation, Pause, Play, RotateCw, ZoomIn, ZoomOut } from "lucide-react";
 import type * as maplibregl from "maplibre-gl";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Buildings3DLayer } from "@/components/map/Buildings3DLayer";
 import { Bus3DLayer } from "@/components/map/Bus3DLayer";
-import { BusMarkerLayer } from "@/components/map/BusMarkerLayer";
+import {
+  BusMarkerLayer,
+  type ChaseCameraControls,
+} from "@/components/map/BusMarkerLayer";
 import {
   MapCanvas,
   type MapPaddingLayout,
@@ -55,6 +58,7 @@ export default function HomePage() {
   const [dockTab, setDockTab] = useState<SimulatorDockTab>("fleet");
   const [mapZoom, setMapZoom] = useState<number>(14.2);
   const mapRef = useRef<maplibregl.Map | null>(null);
+  const chaseControlsRef = useRef<ChaseCameraControls | null>(null);
   const is3D = viewMode === "3d";
 
   const [selectedTripId, setSelectedTripId] = useState<string | null>(null);
@@ -610,6 +614,7 @@ export default function HomePage() {
           hide2DBusBody={is3D}
           chaseCamera3D={is3D}
           motionChannel={motionChannel}
+          chaseControlsRef={chaseControlsRef}
         />
 
         <StopEtaPopup
@@ -748,6 +753,43 @@ export default function HomePage() {
                   : "Góc nhìn theo xe"}
               </span>
             </Button>
+
+            {followedTripId === focusedVehicle.tripId && is3D ? (
+              <>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  dark={theme === "dark"}
+                  aria-label="Xoay 180 độ quanh xe"
+                  title="Xoay 180 độ quanh xe (hoặc giữ chuột phải / Ctrl + kéo để xoay 360 độ)"
+                  onClick={() => chaseControlsRef.current?.flipOrbit180()}
+                  className="font-mono tabular-nums"
+                >
+                  <RotateCw className="h-3.5 w-3.5 text-fpt-orange" strokeWidth={1.85} aria-hidden="true" />
+                  <span>180°</span>
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  dark={theme === "dark"}
+                  aria-label="Phóng sát vào xe"
+                  title="Phóng sát vào xe"
+                  onClick={() => chaseControlsRef.current?.adjustZoom(1.0)}
+                >
+                  <ZoomIn className="h-3.5 w-3.5" strokeWidth={1.85} aria-hidden="true" />
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  dark={theme === "dark"}
+                  aria-label="Thu nhỏ ra xa"
+                  title="Thu nhỏ ra xa"
+                  onClick={() => chaseControlsRef.current?.adjustZoom(-1.0)}
+                >
+                  <ZoomOut className="h-3.5 w-3.5" strokeWidth={1.85} aria-hidden="true" />
+                </Button>
+              </>
+            ) : null}
 
             <Button
               variant="ghost"

@@ -1,6 +1,6 @@
 "use client";
 
-import { Box, Layers, LocateFixed, Navigation } from "lucide-react";
+import { Box, Layers, LocateFixed, Navigation, RotateCw, ZoomIn, ZoomOut } from "lucide-react";
 import type * as maplibregl from "maplibre-gl";
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
@@ -12,7 +12,10 @@ import { EmbedRouteOverlayLayer } from "@/components/embed/EmbedRouteOverlayLaye
 import { PostMessageBridge } from "@/components/embed/PostMessageBridge";
 import { Buildings3DLayer } from "@/components/map/Buildings3DLayer";
 import { Bus3DLayer } from "@/components/map/Bus3DLayer";
-import { BusMarkerLayer } from "@/components/map/BusMarkerLayer";
+import {
+  BusMarkerLayer,
+  type ChaseCameraControls,
+} from "@/components/map/BusMarkerLayer";
 import {
   MapCanvas,
   type MapPaddingLayout,
@@ -133,6 +136,7 @@ function EmbedContent() {
   });
 
   const mapRef = useRef<maplibregl.Map | null>(null);
+  const chaseControlsRef = useRef<ChaseCameraControls | null>(null);
   const is3D = viewMode === "3d";
 
   const resolvingKeysRef = useRef<Set<string>>(new Set());
@@ -607,6 +611,7 @@ function EmbedContent() {
           hide2DBusBody={is3D}
           chaseCamera3D={is3D}
           motionChannel={motionChannel}
+          chaseControlsRef={chaseControlsRef}
         />
       </MapCanvas>
 
@@ -630,6 +635,45 @@ function EmbedContent() {
       />
 
       <div className="pointer-events-auto fixed bottom-2.5 right-2.5 z-20 flex items-center gap-1.5">
+        {followEnabled && is3D && primaryVehicle ? (
+          <GlassPanel dark={dark} className="flex items-center gap-0.5 p-0.5">
+            <Button
+              variant="ghost"
+              size="sm"
+              dark={dark}
+              aria-label="Xoay 180 độ quanh xe"
+              title="Xoay 180 độ quanh xe (hoặc giữ chuột phải / Ctrl + kéo để xoay 360 độ)"
+              onClick={() => chaseControlsRef.current?.flipOrbit180()}
+              className="px-2 font-mono tabular-nums"
+            >
+              <RotateCw className="h-3.5 w-3.5 text-fpt-orange" strokeWidth={1.85} aria-hidden="true" />
+              <span>180°</span>
+            </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              dark={dark}
+              aria-label="Phóng sát vào xe"
+              title="Phóng sát vào xe"
+              onClick={() => chaseControlsRef.current?.adjustZoom(1.0)}
+              className="px-1.5"
+            >
+              <ZoomIn className="h-3.5 w-3.5" strokeWidth={1.85} aria-hidden="true" />
+            </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              dark={dark}
+              aria-label="Thu nhỏ ra xa"
+              title="Thu nhỏ ra xa"
+              onClick={() => chaseControlsRef.current?.adjustZoom(-1.0)}
+              className="px-1.5"
+            >
+              <ZoomOut className="h-3.5 w-3.5" strokeWidth={1.85} aria-hidden="true" />
+            </Button>
+          </GlassPanel>
+        ) : null}
+
         <GlassPanel dark={dark} className="p-0.5">
           <Button
             variant={is3D ? "primary" : "ghost"}

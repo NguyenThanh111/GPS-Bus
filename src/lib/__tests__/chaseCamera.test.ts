@@ -152,4 +152,27 @@ describe("3D Chase Camera math & rig (src/lib/chaseCamera.ts)", () => {
 
     expect(wrapped.camera.bearing).toBe(215);
   });
+
+  it("supports 180-degree orbit around the bus and close-up zoom while centering on the coach", () => {
+    const frontView = stepChaseCameraRig(null, {
+      tripId: "mock-trip-td-01",
+      lat: 10.8411,
+      lng: 106.8099,
+      headingDeg: 90,
+      orbitBearingOffsetDeg: 180,
+      targetZoom: 19.8,
+      targetPitchDeg: 70,
+      nowMs: 1000,
+      reducedMotion: true,
+      currentCamera: OVERVIEW_CAMERA,
+    });
+
+    // 90° bus heading + 180° orbit offset = 270° camera bearing (looking straight at front bumper)
+    expect(frontView.camera.bearing).toBeCloseTo(270, 5);
+    expect(frontView.camera.zoom).toBeCloseTo(19.8, 5);
+    expect(frontView.camera.pitch).toBeCloseTo(70, 5);
+    // Look-ahead collapses to 0 at 180° orbit / close zoom so the bus stays dead-center
+    expect(frontView.camera.center[0]).toBeCloseTo(106.8099, 7);
+    expect(frontView.camera.center[1]).toBeCloseTo(10.8411, 7);
+  });
 });
