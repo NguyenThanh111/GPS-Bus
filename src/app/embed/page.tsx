@@ -1,6 +1,7 @@
 "use client";
 
-import { LocateFixed, Navigation } from "lucide-react";
+import { Box, Layers, LocateFixed, Navigation } from "lucide-react";
+import type * as maplibregl from "maplibre-gl";
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import {
@@ -8,17 +9,21 @@ import {
   filterEmbedVehicles,
 } from "@/components/embed/EmbedHudCard";
 import { PostMessageBridge } from "@/components/embed/PostMessageBridge";
+import { Buildings3DLayer } from "@/components/map/Buildings3DLayer";
+import { Bus3DLayer } from "@/components/map/Bus3DLayer";
 import { BusMarkerLayer } from "@/components/map/BusMarkerLayer";
 import {
   MapCanvas,
   type MapPaddingLayout,
   type MapTheme,
+  type MapViewMode,
 } from "@/components/map/MapCanvas";
 import {
   RoutePolylineLayer,
   type MapRouteRenderItem,
 } from "@/components/map/RoutePolylineLayer";
 import { StopLayer, type MapStopRenderItem } from "@/components/map/StopLayer";
+import { TrafficLightLayer } from "@/components/map/TrafficLightLayer";
 import { Button } from "@/components/ui/Button";
 import { GlassPanel } from "@/components/ui/GlassPanel";
 import { Skeleton } from "@/components/ui/Skeleton";
@@ -41,6 +46,10 @@ const EMBED_FIT_PADDING: MapPaddingLayout = {
 
 function parseThemeParam(raw: string | null): MapTheme {
   return raw?.trim().toLowerCase() === "dark" ? "dark" : "light";
+}
+
+function parseViewModeParam(raw: string | null): MapViewMode {
+  return raw?.trim().toLowerCase() === "2d" ? "2d" : "3d";
 }
 
 function parseFollowParam(raw: string | null, hasFilter: boolean): boolean {
@@ -83,16 +92,21 @@ function EmbedContent() {
   const tripIdParam = searchParams.get("tripId")?.trim() || null;
   const vehicleCodeParam = searchParams.get("vehicleCode")?.trim() || null;
   const theme = parseThemeParam(searchParams.get("theme"));
+  const initialViewMode = parseViewModeParam(searchParams.get("view"));
   const dark = theme === "dark";
   const hasUrlFilter = Boolean(tripIdParam || vehicleCodeParam);
   const initialFollow = parseFollowParam(searchParams.get("follow"), hasUrlFilter);
 
+  const [viewMode, setViewMode] = useState<MapViewMode>(initialViewMode);
   const [ignoreFilter, setIgnoreFilter] = useState(false);
   const [followEnabled, setFollowEnabled] = useState(initialFollow);
   const [activeIndex, setActiveIndex] = useState(0);
   const [dynamicGeometries, setDynamicGeometries] = useState<
     Readonly<Record<string, RouteGeometry>>
   >({});
+
+  const mapRef = useRef<maplibregl.Map | null>(null);
+  const is3D = viewMode === "3d";
 
   const resolvingKeysRef = useRef<Set<string>>(new Set());
   const dynamicGeometriesRef = useRef<Readonly<Record<string, RouteGeometry>>>(dynamicGeometries);
@@ -110,8 +124,9 @@ function EmbedContent() {
   useEffect(() => {
     setIgnoreFilter(false);
     setFollowEnabled(initialFollow);
+    setViewMode(initialViewMode);
     setActiveIndex(0);
-  }, [tripIdParam, vehicleCodeParam, initialFollow]);
+  }, [tripIdParam, vehicleCodeParam, initialFollow, initialViewMode]);
 
   const { snapshot, pollNow } = useFleetEmbedSync({
     role: "reader",
@@ -322,9 +337,54 @@ function EmbedContent() {
     setActiveIndex((prev) => (prev + 1) % filteredVehicles.length);
   }, [filteredVehicles.length]);
 
+  const simulatedEpochMs = useMemo(() => {
+    const parsed = snapshot ? Date.parse(snapshot.simulatedTimeIso) : NaN;
+    return Number.isFinite(parsed) ? parsed : 0;
+  }, [snapshot]);
+
+  const handleMapReady = useCallback((map: maplibregl.Map) => {
+    mapRef.current = map;
+  }, []);
+
+  const handleToggleViewMode = useCallback(() => {
+    setViewMode((prev) => {
+      const next: MapViewMode = prev === "3d" ? "2d" : "3d";
+      const map = mapRef.current;
+      if (map) {
+        const reducedMotion =
+          typeof window !== "undefined" &&
+          typeof window.matchMedia === "function" &&
+          window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+        if (next === "3d") {
+          map.easeTo({
+            pitch: 54,
+            zoom: Math.max(map.getZoom(), 15.2),
+            duration: reducedMotion ? 0 : 650,
+          });
+        } else {
+          map.easeTo({
+            pitch: 0,
+            bearing: 0,
+            duration: reducedMotion ? 0 : 500,
+          });
+        }
+      }
+      return next;
+    });
+  }, []);
+
   return (
     <main className="relative h-[100dvh] w-full overflow-hidden">
-      <MapCanvas theme={theme} showNavigationControl={false}>
+      <MapCanvas
+        theme={theme}
+        initialCenter={[106.7985, 10.8515]}
+        initialZoom={14.2}
+        initialPitch={initialViewMode === "3d" ? 48 : 0}
+        showNavigationControl={false}
+        onMapReady={handleMapReady}
+      >
+        <Buildings3DLayer enabled={is3D} />
+
         <RoutePolylineLayer
           routes={mapRoutes}
           selectedTripId={primaryTripId}
@@ -336,6 +396,16 @@ function EmbedContent() {
 
         <StopLayer stops={mapStops} />
 
+        <Bus3DLayer
+          enabled={is3D}
+          vehicles={filteredVehicles}
+          routeGeometries={routeGeometriesByTripId}
+          selectedTripId={primaryTripId}
+          followedTripId={followEnabled ? primaryTripId : null}
+        />
+
+        <TrafficLightLayer simulatedEpochMs={simulatedEpochMs} />
+
         <BusMarkerLayer
           vehicles={filteredVehicles}
           routeGeometries={routeGeometriesByTripId}
@@ -344,6 +414,7 @@ function EmbedContent() {
           onSelectVehicle={handleSelectVehicleOnMap}
           onCancelFollow={() => setFollowEnabled(false)}
           showPopupOnClick={false}
+          hide2DBusBody={is3D}
         />
       </MapCanvas>
 
@@ -362,7 +433,26 @@ function EmbedContent() {
         onNextVehicle={handleNextVehicle}
       />
 
-      <div className="pointer-events-auto fixed bottom-4 right-4 z-20">
+      <div className="pointer-events-auto fixed bottom-4 right-4 z-20 flex items-center gap-2">
+        <GlassPanel dark={dark} className="p-1">
+          <Button
+            variant={is3D ? "primary" : "ghost"}
+            size="md"
+            dark={dark}
+            aria-pressed={is3D}
+            aria-label={is3D ? "Chuyển bản đồ sang 2D" : "Chuyển bản đồ sang 3D"}
+            onClick={handleToggleViewMode}
+            className="font-mono tabular-nums"
+          >
+            {is3D ? (
+              <Box className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
+            ) : (
+              <Layers className="h-4 w-4 text-fpt-orange" strokeWidth={1.75} aria-hidden="true" />
+            )}
+            <span>{is3D ? "3D" : "2D"}</span>
+          </Button>
+        </GlassPanel>
+
         <GlassPanel dark={dark} className="p-1">
           <Button
             variant={followEnabled && primaryVehicle ? "primary" : "ghost"}

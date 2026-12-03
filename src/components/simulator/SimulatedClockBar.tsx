@@ -2,15 +2,17 @@
 
 import {
   AlertTriangle,
+  Box,
   Bus,
   Clock,
+  Layers,
   Moon,
   PanelLeftClose,
   PanelLeftOpen,
   Radio,
   Sun,
 } from "lucide-react";
-import type { MapTheme } from "@/components/map/MapCanvas";
+import type { MapTheme, MapViewMode } from "@/components/map/MapCanvas";
 import { Button } from "@/components/ui/Button";
 import { GlassPanel } from "@/components/ui/GlassPanel";
 import { getRushHourLabelVi, getRushHourPeriod } from "@/engine/rushHour";
@@ -23,9 +25,11 @@ export interface SimulatedClockBarProps {
   dataSourceMode: DataSourceMode;
   pausedByAuthBreaker?: boolean;
   theme: MapTheme;
+  viewMode: MapViewMode;
   sidebarOpen: boolean;
   onTimeScaleChange: (scale: TimeScale) => void;
   onToggleTheme: () => void;
+  onToggleViewMode: () => void;
   onToggleSidebar: () => void;
   onModePillClick?: () => void;
 }
@@ -38,13 +42,16 @@ export function SimulatedClockBar({
   dataSourceMode,
   pausedByAuthBreaker = false,
   theme,
+  viewMode,
   sidebarOpen,
   onTimeScaleChange,
   onToggleTheme,
+  onToggleViewMode,
   onToggleSidebar,
   onModePillClick,
 }: SimulatedClockBarProps) {
   const dark = theme === "dark";
+  const is3D = viewMode === "3d";
   const rushPeriod = getRushHourPeriod(simulatedEpochMs);
   const rushActive = rushPeriod !== "NONE";
   const formattedClock = formatUtc7Time(simulatedEpochMs, true);
@@ -230,6 +237,32 @@ export function SimulatedClockBar({
             />
             <Radio className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
             <span>{dataSourceMode === "LIVE" ? "Live" : "Mock"}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onToggleViewMode}
+            aria-pressed={is3D}
+            aria-label={
+              is3D
+                ? "Đang xem bản đồ 3D — bấm để chuyển về chế độ 2D"
+                : "Đang xem bản đồ 2D — bấm để chuyển sang chế độ 3D"
+            }
+            title={is3D ? "Chuyển sang bản đồ 2D" : "Chuyển sang bản đồ 3D"}
+            className={`inline-flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center gap-1.5 rounded-xl border px-3 font-mono text-xs font-semibold tabular-nums transition-colors active:translate-y-[1px] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fpt-orange ${
+              is3D
+                ? "border-fpt-orange bg-fpt-orange text-white hover:bg-fpt-orange-hover"
+                : dark
+                  ? "border-glass-border bg-slate-800/75 text-slate-200 hover:bg-slate-800"
+                  : "border-whisper-border bg-surface text-fpt-navy hover:bg-slate-100"
+            }`}
+          >
+            {is3D ? (
+              <Box className="h-4 w-4 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+            ) : (
+              <Layers className="h-4 w-4 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+            )}
+            <span>{is3D ? "3D" : "2D"}</span>
           </button>
 
           <Button

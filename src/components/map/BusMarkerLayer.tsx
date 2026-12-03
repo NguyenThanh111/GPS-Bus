@@ -41,11 +41,13 @@ export interface BusMarkerLayerProps {
   onCancelFollow?: () => void;
   onRefuelVehicle?: (tripId: string) => void;
   showPopupOnClick?: boolean;
+  hide2DBusBody?: boolean;
 }
 
 interface MarkerHandle {
   marker: maplibregl.Marker;
   rootEl: HTMLButtonElement;
+  badgeStackEl: HTMLSpanElement;
   rotatorEl: HTMLDivElement;
   svgBodyPath: SVGPathElement;
   svgRingCircle: SVGCircleElement;
@@ -263,6 +265,7 @@ function createBusMarkerDom(
 
   return {
     rootEl,
+    badgeStackEl,
     rotatorEl,
     svgBodyPath,
     svgRingCircle,
@@ -318,6 +321,7 @@ export function BusMarkerLayer({
   onCancelFollow,
   onRefuelVehicle,
   showPopupOnClick = true,
+  hide2DBusBody = false,
 }: BusMarkerLayerProps) {
   const { map, theme } = useMapContext();
   const isDark = theme === "dark";
@@ -336,6 +340,8 @@ export function BusMarkerLayer({
   followedTripIdRef.current = followedTripId;
   const isDarkRef = useRef(isDark);
   isDarkRef.current = isDark;
+  const hide2DBusBodyRef = useRef(hide2DBusBody);
+  hide2DBusBodyRef.current = hide2DBusBody;
   const isControlledSelectionRef = useRef(selectedTripId !== undefined);
   isControlledSelectionRef.current = selectedTripId !== undefined;
   const onSelectVehicleRef = useRef(onSelectVehicle);
@@ -374,6 +380,10 @@ export function BusMarkerLayer({
       } else {
         handle.outOfFuelBadgeEl.classList.add("hidden");
       }
+
+      const hideBody = hide2DBusBodyRef.current;
+      handle.rotatorEl.style.display = hideBody ? "none" : "flex";
+      handle.badgeStackEl.style.marginBottom = hideBody ? "22px" : "2px";
 
       handle.svgBodyPath.setAttribute("fill", palette.bodyFill);
       handle.svgBodyPath.setAttribute("stroke", palette.bodyStroke);
@@ -440,7 +450,16 @@ export function BusMarkerLayer({
         markersRef.current.delete(tripId);
       }
     }
-  }, [map, vehicles, activeSelectedTripId, followedTripId, isDark, handleMarkerClick, applyMarkerAppearance]);
+  }, [
+    map,
+    vehicles,
+    activeSelectedTripId,
+    followedTripId,
+    isDark,
+    hide2DBusBody,
+    handleMarkerClick,
+    applyMarkerAppearance,
+  ]);
 
   // Drive 60fps polyline-locked interpolation via pure hook
   useInterpolatedVehicles(vehicles, {

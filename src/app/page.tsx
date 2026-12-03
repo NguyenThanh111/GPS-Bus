@@ -1,11 +1,15 @@
 "use client";
 
+import type * as maplibregl from "maplibre-gl";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Buildings3DLayer } from "@/components/map/Buildings3DLayer";
+import { Bus3DLayer } from "@/components/map/Bus3DLayer";
 import { BusMarkerLayer } from "@/components/map/BusMarkerLayer";
 import {
   MapCanvas,
   type MapPaddingLayout,
   type MapTheme,
+  type MapViewMode,
 } from "@/components/map/MapCanvas";
 import {
   RoutePolylineLayer,
@@ -13,6 +17,7 @@ import {
 } from "@/components/map/RoutePolylineLayer";
 import { StopEtaPopup } from "@/components/map/StopEtaPopup";
 import { StopLayer, type MapStopRenderItem } from "@/components/map/StopLayer";
+import { TrafficLightLayer } from "@/components/map/TrafficLightLayer";
 import { SimulatedClockBar } from "@/components/simulator/SimulatedClockBar";
 import {
   SimulatorDock,
@@ -37,11 +42,14 @@ export default function HomePage() {
   const sim = useSimulationController();
 
   const [theme, setTheme] = useState<MapTheme>("light");
+  const [viewMode, setViewMode] = useState<MapViewMode>("3d");
   const [isMobile, setIsMobile] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [sidebarTab, setSidebarTab] = useState<TransitSidebarTab>("routes");
   const [dockExpanded, setDockExpanded] = useState(false);
   const [dockTab, setDockTab] = useState<SimulatorDockTab>("fleet");
+  const mapRef = useRef<maplibregl.Map | null>(null);
+  const is3D = viewMode === "3d";
 
   const [selectedTripId, setSelectedTripId] = useState<string | null>(null);
   const [selectedBusTripId, setSelectedBusTripId] = useState<string | null>(null);
@@ -405,14 +413,51 @@ export default function HomePage() {
     [sim.snapshot.vehicles, selectVehicleTrip, selectedTripId, selectedBusTripId, followedTripId],
   );
 
+  const handleMapReady = useCallback((map: maplibregl.Map) => {
+    mapRef.current = map;
+  }, []);
+
+  const handleToggleViewMode = useCallback(() => {
+    setViewMode((prev) => {
+      const next: MapViewMode = prev === "3d" ? "2d" : "3d";
+      const map = mapRef.current;
+      if (map) {
+        const reducedMotion =
+          typeof window !== "undefined" &&
+          typeof window.matchMedia === "function" &&
+          window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+        if (next === "3d") {
+          map.easeTo({
+            pitch: 54,
+            zoom: Math.max(map.getZoom(), 15.2),
+            duration: reducedMotion ? 0 : 650,
+          });
+        } else {
+          map.easeTo({
+            pitch: 0,
+            bearing: 0,
+            duration: reducedMotion ? 0 : 500,
+          });
+        }
+      }
+      return next;
+    });
+  }, []);
+
   return (
     <main className="gps-bus-workspace relative h-[100dvh] w-full overflow-hidden">
       <MapCanvas
         theme={theme}
+        initialCenter={[106.7985, 10.8515]}
+        initialZoom={14.2}
+        initialPitch={48}
         showNavigationControl
         controlPosition="top-right"
+        onMapReady={handleMapReady}
         onBackgroundClick={handleBackgroundClick}
       >
+        <Buildings3DLayer enabled={is3D} />
+
         <RoutePolylineLayer
           routes={mapRoutes}
           selectedTripId={selectedTripId}
@@ -426,6 +471,16 @@ export default function HomePage() {
 
         <StopLayer stops={mapStops} onSelectStop={handleSelectStop} />
 
+        <Bus3DLayer
+          enabled={is3D}
+          vehicles={sim.snapshot.vehicles}
+          routeGeometries={sim.routeGeometries}
+          selectedTripId={selectedBusTripId}
+          followedTripId={followedTripId}
+        />
+
+        <TrafficLightLayer simulatedEpochMs={simulatedEpochMs} />
+
         <BusMarkerLayer
           vehicles={sim.snapshot.vehicles}
           routeGeometries={sim.routeGeometries}
@@ -436,6 +491,7 @@ export default function HomePage() {
           onCancelFollow={() => setFollowedTripId(null)}
           onRefuelVehicle={sim.refuelFull}
           showPopupOnClick
+          hide2DBusBody={is3D}
         />
 
         <StopEtaPopup
@@ -458,9 +514,11 @@ export default function HomePage() {
         dataSourceMode={sim.dataSourceMode}
         pausedByAuthBreaker={sim.schedulerStatus.pausedByAuthBreaker}
         theme={theme}
+        viewMode={viewMode}
         sidebarOpen={sidebarOpen}
         onTimeScaleChange={sim.setTimeScale}
         onToggleTheme={() => setTheme((prev) => (prev === "light" ? "dark" : "light"))}
+        onToggleViewMode={handleToggleViewMode}
         onToggleSidebar={() => handleSidebarOpenChange(!sidebarOpen)}
         onModePillClick={handleModePillClick}
       />

@@ -1,7 +1,13 @@
 import { THUDUC_HOTSPOTS } from "@/data/thuduc-hotspots";
+import {
+  getTrafficLightPhase,
+  THUDUC_TRAFFIC_LIGHTS,
+  type TrafficLight,
+} from "@/data/thuduc-traffic-lights";
 import { calculateEtaToStop, INTERMEDIATE_STOP_DWELL_SEC } from "@/engine/eta";
 import {
   alignStopsToPolylineVertices,
+  haversineKm,
   indexPolyline,
   samplePolylineAtKm,
   type IndexedPolyline,
@@ -50,6 +56,10 @@ const DWELL_EPSILON_SEC = 1e-6;
 const FUEL_ZERO_EPSILON = 1e-12;
 const PROGRESS_EPSILON_KM = 1e-12; // 1nm guard against float64 multi-tick accumulation drift
 const SPEED_WAVE_PERIOD_SEC = 18;
+export const TRAFFIC_LIGHT_APPROACH_KM = 0.03; // 30m stop zone ahead of a RED intersection
+const TRAFFIC_LIGHT_STOP_LINE_OFFSET_KM = 0.01; // 10m stop-bar clamp for fast 10x ticks
+const TRAFFIC_LIGHT_CORRIDOR_TOLERANCE_KM = 0.045; // 45m corridor width across multi-lane avenues
+const TRAFFIC_LIGHT_PASSED_EPSILON_KM = 1e-4; // 0.1m past-junction guard
 
 export interface SimulationEngineOptions {
   initialSimulatedEpochMs?: number;
@@ -58,12 +68,20 @@ export interface SimulationEngineOptions {
   dataSourceMode?: DataSourceMode;
   hotspots?: readonly TrafficHotspot[];
   enableSpeedVariation?: boolean;
+  enableTrafficLights?: boolean;
+  trafficLights?: readonly TrafficLight[];
+}
+
+interface ProjectedTrafficLight {
+  light: TrafficLight;
+  distanceKm: number;
 }
 
 interface InternalVehicleRecord {
   trip: ActiveTrip;
   stops: TripStop[];
   indexed: IndexedPolyline;
+  routeTrafficLights: ProjectedTrafficLight[];
   phaseOffsetRad: number;
   initialFuelLevelPct: number;
   internalFuelLevelPct: number; // Raw float64 to avoid 20Hz rounding drift
@@ -76,6 +94,60 @@ interface InternalVehicleRecord {
   manualTrafficJam: boolean;
   sample: PolylineSample;
   output: VehicleSimState;
+}
+
+function projectTrafficLightsOnPolyline(
+  indexed: IndexedPolyline,
+  lights: readonly TrafficLight[],
+): ProjectedTrafficLight[] {
+  if (indexed.vertexCount < 2 || lights.length === 0) return [];
+  const projected: ProjectedTrafficLight[] = [];
+
+  for (let l = 0; l < lights.length; l += 1) {
+    const light = lights[l];
+    let inRun = false;
+    let bestDistKm = Infinity;
+    let bestKm = 0;
+
+    for (let i = 0; i < indexed.vertexCount - 1; i += 1) {
+      const latA = indexed.lats[i];
+      const lngA = indexed.lngs[i];
+      const latB = indexed.lats[i + 1];
+      const lngB = indexed.lngs[i + 1];
+
+      const cosLat = Math.cos(((latA + latB) * 0.5 * Math.PI) / 180);
+      const dx = (lngB - lngA) * cosLat;
+      const dy = latB - latA;
+      const lenSq = dx * dx + dy * dy;
+      const px = (light.lng - lngA) * cosLat;
+      const py = light.lat - latA;
+      const t = lenSq > 0 ? Math.max(0, Math.min(1, (px * dx + py * dy) / lenSq)) : 0;
+
+      const cLat = latA + (latB - latA) * t;
+      const cLng = lngA + (lngB - lngA) * t;
+      const distKm = haversineKm(cLat, cLng, light.lat, light.lng);
+
+      if (distKm <= TRAFFIC_LIGHT_CORRIDOR_TOLERANCE_KM) {
+        const projKm = indexed.cumKm[i] + (indexed.cumKm[i + 1] - indexed.cumKm[i]) * t;
+        if (!inRun || distKm < bestDistKm) {
+          inRun = true;
+          bestDistKm = distKm;
+          bestKm = projKm;
+        }
+      } else if (inRun) {
+        projected.push({ light, distanceKm: bestKm });
+        inRun = false;
+        bestDistKm = Infinity;
+      }
+    }
+
+    if (inRun) {
+      projected.push({ light, distanceKm: bestKm });
+    }
+  }
+
+  projected.sort((a, b) => a.distanceKm - b.distanceKm);
+  return projected;
 }
 
 export function clampDtRealSec(rawDtSec: number): number {
@@ -176,7 +248,9 @@ export function toTelemetryPingPayload(state: VehicleSimState): TelemetryPingPay
 export class SimulationEngine {
   private readonly vehicles = new Map<string, InternalVehicleRecord>();
   private readonly hotspots: readonly TrafficHotspot[];
+  private readonly trafficLights: readonly TrafficLight[];
   private readonly enableSpeedVariation: boolean;
+  private readonly enableTrafficLights: boolean;
 
   private simulatedEpochMs: number;
   private timeScale: TimeScale;
@@ -193,7 +267,9 @@ export class SimulationEngine {
     this.autoLoop = options.autoLoop ?? true;
     this.dataSourceMode = options.dataSourceMode ?? "MOCK";
     this.hotspots = options.hotspots ?? THUDUC_HOTSPOTS;
+    this.trafficLights = options.trafficLights ?? THUDUC_TRAFFIC_LIGHTS;
     this.enableSpeedVariation = options.enableSpeedVariation ?? true;
+    this.enableTrafficLights = options.enableTrafficLights ?? false;
   }
 
   public getSimulatedEpochMs(): number {
@@ -276,6 +352,9 @@ export class SimulationEngine {
       nextIds.add(trip.tripId);
       const indexed = indexPolyline(geometry.coordinates);
       const stops = normalizeStops(trip, geometry, indexed);
+      const routeTrafficLights = this.enableTrafficLights
+        ? projectTrafficLightsOnPolyline(indexed, this.trafficLights)
+        : [];
       const existing = this.vehicles.get(trip.tripId);
 
       if (existing) {
@@ -283,6 +362,7 @@ export class SimulationEngine {
         existing.trip = trip;
         existing.stops = stops;
         existing.indexed = indexed;
+        existing.routeTrafficLights = routeTrafficLights;
         existing.initialFuelLevelPct = clampFuel(trip.fuelLevelPct);
         existing.progressKm = Math.max(
           0,
@@ -319,6 +399,7 @@ export class SimulationEngine {
           trip,
           stops,
           indexed,
+          routeTrafficLights,
           phaseOffsetRad: hashStringToPhase(trip.tripId),
           initialFuelLevelPct: initialFuel,
           internalFuelLevelPct: initialFuel,
@@ -623,6 +704,27 @@ export class SimulationEngine {
       targetStop !== undefined &&
       candidateNextKm + PROGRESS_EPSILON_KM >= targetStop.distanceFromStartKm;
 
+    // Red-light stop clamp: prevents fast 10x ticks from jumping through a RED intersection ahead
+    const approachingRedLight = this.findRedLightCrossing(rec, prevProgressKm, candidateNextKm);
+    if (
+      approachingRedLight &&
+      (!crossedTargetStop ||
+        !targetStop ||
+        approachingRedLight.distanceKm - TRAFFIC_LIGHT_STOP_LINE_OFFSET_KM <
+          targetStop.distanceFromStartKm)
+    ) {
+      const stopLineKm = Math.max(
+        prevProgressKm,
+        approachingRedLight.distanceKm - TRAFFIC_LIGHT_STOP_LINE_OFFSET_KM,
+      );
+      const actualDeltaKm = Math.max(0, stopLineKm - prevProgressKm);
+      rec.progressKm = stopLineKm;
+      const burned = actualDeltaKm * fuelBurnPerKm;
+      const remainingFuel = rec.internalFuelLevelPct - burned;
+      rec.internalFuelLevelPct = remainingFuel <= FUEL_ZERO_EPSILON ? 0 : remainingFuel;
+      return;
+    }
+
     if (crossedTargetStop && targetStop) {
       const actualDeltaKm = Math.max(0, targetStop.distanceFromStartKm - prevProgressKm);
       rec.progressKm = Math.max(prevProgressKm, targetStop.distanceFromStartKm);
@@ -655,6 +757,51 @@ export class SimulationEngine {
     }
   }
 
+  private findBlockingRedLight(rec: InternalVehicleRecord): ProjectedTrafficLight | null {
+    if (
+      !this.enableTrafficLights ||
+      rec.status !== "RUNNING" ||
+      rec.internalFuelLevelPct <= 0 ||
+      rec.haltedAtTerminalAfterDwell ||
+      rec.routeTrafficLights.length === 0
+    ) {
+      return null;
+    }
+
+    for (let i = 0; i < rec.routeTrafficLights.length; i += 1) {
+      const candidate = rec.routeTrafficLights[i];
+      const aheadKm = candidate.distanceKm - rec.progressKm;
+      if (aheadKm <= TRAFFIC_LIGHT_PASSED_EPSILON_KM) continue;
+      if (aheadKm > TRAFFIC_LIGHT_APPROACH_KM) break;
+      if (getTrafficLightPhase(candidate.light, this.simulatedEpochMs).phase === "RED") {
+        return candidate;
+      }
+    }
+
+    return null;
+  }
+
+  private findRedLightCrossing(
+    rec: InternalVehicleRecord,
+    prevProgressKm: number,
+    candidateNextKm: number,
+  ): ProjectedTrafficLight | null {
+    if (!this.enableTrafficLights || rec.routeTrafficLights.length === 0) {
+      return null;
+    }
+
+    for (let i = 0; i < rec.routeTrafficLights.length; i += 1) {
+      const candidate = rec.routeTrafficLights[i];
+      if (candidate.distanceKm <= prevProgressKm + TRAFFIC_LIGHT_PASSED_EPSILON_KM) continue;
+      if (candidateNextKm < candidate.distanceKm - TRAFFIC_LIGHT_APPROACH_KM) break;
+      if (getTrafficLightPhase(candidate.light, this.simulatedEpochMs).phase === "RED") {
+        return candidate;
+      }
+    }
+
+    return null;
+  }
+
   private computeEffectiveSpeedKmh(
     rec: InternalVehicleRecord,
     activeHotspot: TrafficHotspot | null,
@@ -664,7 +811,8 @@ export class SimulationEngine {
       rec.status === "PAUSED" ||
       rec.status === "COMPLETED" ||
       rec.status === "DWELLING" ||
-      rec.internalFuelLevelPct <= 0
+      rec.internalFuelLevelPct <= 0 ||
+      this.findBlockingRedLight(rec) !== null
     ) {
       return 0;
     }

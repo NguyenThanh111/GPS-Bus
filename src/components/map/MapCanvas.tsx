@@ -13,6 +13,7 @@ import {
 import { applyVietnamSovereigntyOverlay } from "@/lib/vietnamMapOverlay";
 
 export type MapTheme = "light" | "dark";
+export type MapViewMode = "2d" | "3d";
 
 // Keyless OpenFreeMap vector styles ("positron" light & "dark" radar)
 export const MAP_STYLES: Readonly<Record<MapTheme, string>> = {
@@ -86,6 +87,8 @@ export interface MapCanvasProps {
   theme?: MapTheme;
   initialCenter?: readonly [number, number];
   initialZoom?: number;
+  initialPitch?: number;
+  initialBearing?: number;
   showNavigationControl?: boolean;
   controlPosition?: maplibregl.ControlPosition;
   className?: string;
@@ -98,6 +101,8 @@ export function MapCanvas({
   theme = "light",
   initialCenter = THUDUC_MAP_CENTER,
   initialZoom = DEFAULT_MAP_ZOOM,
+  initialPitch = 0,
+  initialBearing = 0,
   showNavigationControl = true,
   controlPosition = "top-right",
   className = "",
@@ -135,6 +140,9 @@ export function MapCanvas({
       style: MAP_STYLES[appliedThemeRef.current],
       center: [initialCenter[0], initialCenter[1]],
       zoom: initialZoom,
+      pitch: initialPitch,
+      bearing: initialBearing,
+      maxPitch: 68,
       attributionControl: { compact: true },
     });
 
@@ -145,7 +153,7 @@ export function MapCanvas({
         new maplibregl.NavigationControl({
           showCompass: true,
           showZoom: true,
-          visualizePitch: false,
+          visualizePitch: true,
         }),
         controlPosition,
       );
