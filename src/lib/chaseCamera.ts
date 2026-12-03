@@ -4,6 +4,9 @@ import { normalizeAngle360, shortestAngleDeltaDeg } from "@/hooks/useInterpolate
 // Mid-range GPS/3D behind-the-tail chase camera preset
 export const CHASE_CAMERA_PITCH_DEG = 65;
 export const CHASE_CAMERA_ZOOM = 17.8;
+export const CHASE_CAMERA_MIN_ZOOM = 14.0;
+export const CHASE_CAMERA_MAX_ZOOM = 20.2;
+export const CHASE_CAMERA_MAX_PITCH_DEG = 74;
 export const CHASE_LOOK_AHEAD_METERS = 30;
 export const CHASE_BEARING_DAMPING_PER_SEC = 5.2;
 export const CHASE_ENTRY_DURATION_MS = 950;
@@ -42,6 +45,8 @@ export interface ChaseCameraStepInput {
   lookAheadMeters?: number;
   targetPitchDeg?: number;
   targetZoom?: number;
+  /** User orbit angle relative to the bus heading (0 = behind tail, 180 = looking at front bumper). */
+  orbitBearingOffsetDeg?: number;
   bearingDampingPerSec?: number;
   entryDurationMs?: number;
 }
@@ -138,20 +143,51 @@ export function computeSteadyChasePose(params: {
 }
 
 /**
+ * Scales look-ahead distance down to 0 when orbiting away from behind-the-tail (e.g. 90°/180°)
+ * or zooming tightly up to the coach so the 3D bus remains centered in the viewport.
+ */
+function computeEffectiveLookAheadMeters(
+  baseLookAheadMeters: number,
+  orbitOffsetDeg: number,
+  zoom: number,
+): number {
+  const orbitFactor = Math.max(0, Math.cos(orbitOffsetDeg * DEG_TO_RAD));
+  const closeZoomFactor =
+    zoom <= 18.4 ? 1 : Math.max(0, Math.min(1, (19.6 - zoom) / 1.2));
+  return baseLookAheadMeters * orbitFactor * closeZoomFactor;
+}
+
+/**
  * Advances the 3D chase camera rig by one frame. Handles:
  * 1. Smooth live-target entry glide from the current overview camera down behind the tail
  *    (even while the bus is already moving, so there is zero landing discontinuity).
  * 2. Exponential shortest-angle bearing damping around road curves and turns.
- * 3. Instant snap reset on Auto-Loop wrap or large coordinate jumps.
+ * 3. Free 360-degree user orbit & close-up zoom while staying locked onto the moving bus.
+ * 4. Instant snap reset on Auto-Loop wrap or large coordinate jumps.
  */
 export function stepChaseCameraRig(
   prev: ChaseCameraState | null,
   input: ChaseCameraStepInput,
 ): ChaseCameraStepResult {
   const targetHeading = normalizeAngle360(input.headingDeg);
-  const lookAheadMeters = input.lookAheadMeters ?? CHASE_LOOK_AHEAD_METERS;
-  const targetPitchDeg = input.targetPitchDeg ?? CHASE_CAMERA_PITCH_DEG;
-  const targetZoom = input.targetZoom ?? CHASE_CAMERA_ZOOM;
+  const baseLookAheadMeters = input.lookAheadMeters ?? CHASE_LOOK_AHEAD_METERS;
+  const targetPitchDeg = Math.max(
+    0,
+    Math.min(CHASE_CAMERA_MAX_PITCH_DEG, input.targetPitchDeg ?? CHASE_CAMERA_PITCH_DEG),
+  );
+  const targetZoom = Math.max(
+    CHASE_CAMERA_MIN_ZOOM,
+    Math.min(CHASE_CAMERA_MAX_ZOOM, input.targetZoom ?? CHASE_CAMERA_ZOOM),
+  );
+  const orbitOffsetDeg =
+    typeof input.orbitBearingOffsetDeg === "number" && Number.isFinite(input.orbitBearingOffsetDeg)
+      ? input.orbitBearingOffsetDeg
+      : 0;
+  const lookAheadMeters = computeEffectiveLookAheadMeters(
+    baseLookAheadMeters,
+    orbitOffsetDeg,
+    targetZoom,
+  );
   const bearingDamping = input.bearingDampingPerSec ?? CHASE_BEARING_DAMPING_PER_SEC;
   const entryDurationMs = input.reducedMotion
     ? 0
@@ -162,7 +198,7 @@ export function stepChaseCameraRig(
     const steadyPose = computeSteadyChasePose({
       lat: input.lat,
       lng: input.lng,
-      bearingDeg: targetHeading,
+      bearingDeg: normalizeAngle360(targetHeading + orbitOffsetDeg),
       lookAheadMeters,
       pitchDeg: targetPitchDeg,
       zoom: targetZoom,
@@ -222,7 +258,7 @@ export function stepChaseCameraRig(
   const steadyPose = computeSteadyChasePose({
     lat: input.lat,
     lng: input.lng,
-    bearingDeg: nextSmoothedBearing,
+    bearingDeg: normalizeAngle360(nextSmoothedBearing + orbitOffsetDeg),
     lookAheadMeters,
     pitchDeg: targetPitchDeg,
     zoom: targetZoom,

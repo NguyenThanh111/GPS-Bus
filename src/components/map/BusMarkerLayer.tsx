@@ -10,18 +10,24 @@ import {
   X,
 } from "lucide-react";
 import * as maplibregl from "maplibre-gl";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
 import { createPortal } from "react-dom";
 import { useMapContext } from "@/components/map/MapCanvas";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import {
   normalizeAngle360,
+  shortestAngleDeltaDeg,
   useInterpolatedVehicles,
   type InterpolatedVehicle,
   type VehicleMotionChannel,
 } from "@/hooks/useInterpolatedVehicles";
 import {
+  CHASE_CAMERA_MAX_PITCH_DEG,
+  CHASE_CAMERA_MAX_ZOOM,
+  CHASE_CAMERA_MIN_ZOOM,
+  CHASE_CAMERA_PITCH_DEG,
+  CHASE_CAMERA_ZOOM,
   stepChaseCameraRig,
   type ChaseCameraPose,
   type ChaseCameraState,
@@ -36,6 +42,12 @@ import type { VehicleSimState } from "@/types/telemetry";
 import type { RouteGeometry } from "@/types/transit";
 
 export { isVehicleCongested, isVehicleLowFuel, isVehicleOutOfFuel };
+
+export interface ChaseCameraControls {
+  flipOrbit180: () => void;
+  adjustZoom: (delta: number) => void;
+  resetView: () => void;
+}
 
 export interface BusMarkerLayerProps {
   vehicles: readonly VehicleSimState[];
@@ -52,6 +64,8 @@ export interface BusMarkerLayerProps {
   chaseCamera3D?: boolean;
   /** Optional shared 60fps motion channel to stay phase-locked with Bus3DLayer in a single rAF loop. */
   motionChannel?: VehicleMotionChannel;
+  /** Optional imperative handle for quick 180-degree orbit / close-zoom buttons while following. */
+  chaseControlsRef?: MutableRefObject<ChaseCameraControls | null>;
 }
 
 interface MarkerHandle {
@@ -352,6 +366,7 @@ export function BusMarkerLayer({
   hide2DBusBody = false,
   chaseCamera3D = false,
   motionChannel,
+  chaseControlsRef,
 }: BusMarkerLayerProps) {
   const { map, theme } = useMapContext();
   const isDark = theme === "dark";
@@ -364,6 +379,11 @@ export function BusMarkerLayer({
   const popupRef = useRef<maplibregl.Popup | null>(null);
   const [popupContainer, setPopupContainer] = useState<HTMLDivElement | null>(null);
   const chaseStateRef = useRef<ChaseCameraState | null>(null);
+  const userOrbitOffsetRef = useRef<number>(0);
+  const userPitchRef = useRef<number>(CHASE_CAMERA_PITCH_DEG);
+  const userZoomRef = useRef<number>(CHASE_CAMERA_ZOOM);
+  const isUserAdjustingCameraRef = useRef<boolean>(false);
+  const blendRafRef = useRef<number | null>(null);
   const latestFollowedPoseRef = useRef<{
     tripId: string;
     lat: number;
@@ -463,6 +483,10 @@ export function BusMarkerLayer({
       },
       nowMs: number,
     ): boolean => {
+      if (isUserAdjustingCameraRef.current) {
+        return false;
+      }
+
       const prev = chaseStateRef.current;
       if (prev && prev.tripId === pose.tripId && nowMs - prev.lastFrameMs < 1) {
         return prev.entryFrom !== null && prev.entryDurationMs > 0;
@@ -477,6 +501,9 @@ export function BusMarkerLayer({
         nowMs,
         reducedMotion: readReducedMotion(),
         currentCamera: readMapCameraPose(mapInstance),
+        orbitBearingOffsetDeg: userOrbitOffsetRef.current,
+        targetPitchDeg: userPitchRef.current,
+        targetZoom: userZoomRef.current,
       });
       chaseStateRef.current = result.state;
       mapInstance.jumpTo({
@@ -489,6 +516,90 @@ export function BusMarkerLayer({
     },
     [],
   );
+
+  const runChaseCameraBlend = useCallback(
+    (durationMs: number) => {
+      if (!map || !followedTripIdRef.current || !chaseCamera3DRef.current) return;
+      const activePose = latestFollowedPoseRef.current;
+      if (!activePose || activePose.tripId !== followedTripIdRef.current) return;
+
+      if (blendRafRef.current !== null && typeof window !== "undefined") {
+        window.cancelAnimationFrame(blendRafRef.current);
+        blendRafRef.current = null;
+      }
+
+      const startNowMs = typeof performance !== "undefined" ? performance.now() : Date.now();
+      const prev = chaseStateRef.current;
+      const currentCamera = readMapCameraPose(map);
+      chaseStateRef.current = {
+        tripId: activePose.tripId,
+        smoothedBearingDeg: prev?.smoothedBearingDeg ?? normalizeAngle360(activePose.headingDeg),
+        lastLat: activePose.lat,
+        lastLng: activePose.lng,
+        lastFrameMs: startNowMs - 16,
+        entryStartMs: startNowMs,
+        entryDurationMs: readReducedMotion() ? 0 : durationMs,
+        entryFrom: readReducedMotion() ? null : currentCamera,
+      };
+
+      const stillBlending = applyChaseCameraFrame(map, activePose, startNowMs);
+      if (!stillBlending || typeof window === "undefined") return;
+
+      const stepBlend = (frameNowMs: number) => {
+        if (
+          isUserAdjustingCameraRef.current ||
+          !followedTripIdRef.current ||
+          !chaseCamera3DRef.current
+        ) {
+          blendRafRef.current = null;
+          return;
+        }
+        const latest = latestFollowedPoseRef.current;
+        if (!latest || latest.tripId !== followedTripIdRef.current) {
+          blendRafRef.current = null;
+          return;
+        }
+        const keepBlending = applyChaseCameraFrame(map, latest, frameNowMs);
+        if (keepBlending) {
+          blendRafRef.current = window.requestAnimationFrame(stepBlend);
+        } else {
+          blendRafRef.current = null;
+        }
+      };
+
+      blendRafRef.current = window.requestAnimationFrame(stepBlend);
+    },
+    [map, applyChaseCameraFrame],
+  );
+
+  // Expose quick interactive orbit / zoom controls to parent HUD while following
+  useEffect(() => {
+    if (!chaseControlsRef) return;
+    chaseControlsRef.current = {
+      flipOrbit180: () => {
+        const current = userOrbitOffsetRef.current;
+        const next = Math.abs(shortestAngleDeltaDeg(current, 180)) < 45 ? 0 : 180;
+        userOrbitOffsetRef.current = next;
+        runChaseCameraBlend(480);
+      },
+      adjustZoom: (delta: number) => {
+        userZoomRef.current = Math.max(
+          CHASE_CAMERA_MIN_ZOOM,
+          Math.min(CHASE_CAMERA_MAX_ZOOM, userZoomRef.current + delta),
+        );
+        runChaseCameraBlend(260);
+      },
+      resetView: () => {
+        userOrbitOffsetRef.current = 0;
+        userPitchRef.current = CHASE_CAMERA_PITCH_DEG;
+        userZoomRef.current = CHASE_CAMERA_ZOOM;
+        runChaseCameraBlend(420);
+      },
+    };
+    return () => {
+      chaseControlsRef.current = null;
+    };
+  }, [chaseControlsRef, runChaseCameraBlend]);
 
   // Imperative 60fps rAF frame handler: zero React reconciliation while gliding,
   // with viewport culling + delta checks to avoid redundant DOM writes for stationary or offscreen buses.
@@ -673,29 +784,93 @@ export function BusMarkerLayer({
     };
   }, [map]);
 
-  // Auto-cancel Follow Bus ONLY when user manually drags, zooms, rotates, or pitches (Boolean(e.originalEvent) === true)
+  // Keep Follow Bus active during user zoom, 360° orbit (right-click / Ctrl+drag / 2-finger rotate), and pitch;
+  // ONLY left-click panning away (`dragstart`) cancels Follow Bus.
   useEffect(() => {
     if (!map || !followedTripId) return;
 
-    const handleUserMapInteraction = (event: { originalEvent?: Event }) => {
+    const captureUserOrbitCamera = () => {
+      const busHeading =
+        chaseStateRef.current?.smoothedBearingDeg ??
+        latestFollowedPoseRef.current?.headingDeg ??
+        0;
+      userZoomRef.current = Math.max(
+        CHASE_CAMERA_MIN_ZOOM,
+        Math.min(CHASE_CAMERA_MAX_ZOOM, map.getZoom()),
+      );
+      userPitchRef.current = Math.max(
+        0,
+        Math.min(CHASE_CAMERA_MAX_PITCH_DEG, map.getPitch()),
+      );
+      userOrbitOffsetRef.current = shortestAngleDeltaDeg(busHeading, map.getBearing());
+    };
+
+    const handlePanAway = (event: { originalEvent?: Event }) => {
       if (Boolean(event.originalEvent)) {
+        isUserAdjustingCameraRef.current = false;
         chaseStateRef.current = null;
         onCancelFollowRef.current?.();
       }
     };
 
-    map.on("dragstart", handleUserMapInteraction);
-    map.on("zoomstart", handleUserMapInteraction);
-    map.on("rotatestart", handleUserMapInteraction);
-    map.on("pitchstart", handleUserMapInteraction);
+    const handleUserOrbitOrZoomStart = (event: { originalEvent?: Event }) => {
+      if (!Boolean(event.originalEvent)) return;
+      isUserAdjustingCameraRef.current = true;
+      if (blendRafRef.current !== null && typeof window !== "undefined") {
+        window.cancelAnimationFrame(blendRafRef.current);
+        blendRafRef.current = null;
+      }
+      if (chaseStateRef.current) {
+        chaseStateRef.current = {
+          ...chaseStateRef.current,
+          entryFrom: null,
+          entryDurationMs: 0,
+        };
+      }
+    };
+
+    const handleUserOrbitOrZoomMove = (event: { originalEvent?: Event }) => {
+      if (Boolean(event.originalEvent) || isUserAdjustingCameraRef.current) {
+        captureUserOrbitCamera();
+      }
+    };
+
+    const handleUserOrbitOrZoomEnd = () => {
+      if (!isUserAdjustingCameraRef.current) return;
+      captureUserOrbitCamera();
+      isUserAdjustingCameraRef.current = false;
+      const latest = latestFollowedPoseRef.current;
+      if (latest && latest.tripId === followedTripIdRef.current && chaseCamera3DRef.current) {
+        const nowMs = typeof performance !== "undefined" ? performance.now() : Date.now();
+        applyChaseCameraFrame(map, latest, nowMs);
+      }
+    };
+
+    map.on("dragstart", handlePanAway);
+    map.on("zoomstart", handleUserOrbitOrZoomStart);
+    map.on("rotatestart", handleUserOrbitOrZoomStart);
+    map.on("pitchstart", handleUserOrbitOrZoomStart);
+    map.on("zoom", handleUserOrbitOrZoomMove);
+    map.on("rotate", handleUserOrbitOrZoomMove);
+    map.on("pitch", handleUserOrbitOrZoomMove);
+    map.on("zoomend", handleUserOrbitOrZoomEnd);
+    map.on("rotateend", handleUserOrbitOrZoomEnd);
+    map.on("pitchend", handleUserOrbitOrZoomEnd);
 
     return () => {
-      map.off("dragstart", handleUserMapInteraction);
-      map.off("zoomstart", handleUserMapInteraction);
-      map.off("rotatestart", handleUserMapInteraction);
-      map.off("pitchstart", handleUserMapInteraction);
+      isUserAdjustingCameraRef.current = false;
+      map.off("dragstart", handlePanAway);
+      map.off("zoomstart", handleUserOrbitOrZoomStart);
+      map.off("rotatestart", handleUserOrbitOrZoomStart);
+      map.off("pitchstart", handleUserOrbitOrZoomStart);
+      map.off("zoom", handleUserOrbitOrZoomMove);
+      map.off("rotate", handleUserOrbitOrZoomMove);
+      map.off("pitch", handleUserOrbitOrZoomMove);
+      map.off("zoomend", handleUserOrbitOrZoomEnd);
+      map.off("rotateend", handleUserOrbitOrZoomEnd);
+      map.off("pitchend", handleUserOrbitOrZoomEnd);
     };
-  }, [map, followedTripId]);
+  }, [map, followedTripId, applyChaseCameraFrame]);
 
   const hasFollowedVehicle = Boolean(
     followedTripId && vehicles.some((vehicle) => vehicle.tripId === followedTripId),
@@ -706,8 +881,22 @@ export function BusMarkerLayer({
     if (!map || !followedTripId || !hasFollowedVehicle) {
       chaseStateRef.current = null;
       latestFollowedPoseRef.current = null;
+      userOrbitOffsetRef.current = 0;
+      userPitchRef.current = CHASE_CAMERA_PITCH_DEG;
+      userZoomRef.current = CHASE_CAMERA_ZOOM;
+      isUserAdjustingCameraRef.current = false;
+      if (blendRafRef.current !== null && typeof window !== "undefined") {
+        window.cancelAnimationFrame(blendRafRef.current);
+        blendRafRef.current = null;
+      }
       return;
     }
+
+    // Fresh default behind-the-tail angle whenever switching to a newly followed bus
+    userOrbitOffsetRef.current = 0;
+    userPitchRef.current = CHASE_CAMERA_PITCH_DEG;
+    userZoomRef.current = CHASE_CAMERA_ZOOM;
+    isUserAdjustingCameraRef.current = false;
 
     const target = vehicles.find((vehicle) => vehicle.tripId === followedTripId);
     if (!target) return;

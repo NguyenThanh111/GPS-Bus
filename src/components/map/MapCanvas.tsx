@@ -32,7 +32,7 @@ export const FBUS_SERVICE_MAX_BOUNDS: readonly [
   [106.92, 10.95],
 ];
 export const FBUS_MIN_ZOOM = 11.5;
-export const FBUS_MAX_ZOOM = 18.5;
+export const FBUS_MAX_ZOOM = 20.2;
 
 let maplibreWorkerConfigured = false;
 
@@ -158,7 +158,7 @@ export function MapCanvas({
       ],
       pitch: initialPitch,
       bearing: initialBearing,
-      maxPitch: 66,
+      maxPitch: 74,
       fadeDuration: 0,
       maxTileCacheSize: 64,
       pixelRatio:
