@@ -22,135 +22,142 @@ const LOCALIZABLE_SOURCE_LAYERS = new Set([
   "waterway",
   "aerodrome_label",
   "transportation_name",
+  "poi",
+  "mountain_peak",
 ]);
 
-// MapLibre match pairs: [matchValue, replacementVietnameseLabel]
-// Empty string suppresses disputed/duplicate upstream labels replaced by our dedicated sovereignty layer.
+// Substrings (case-insensitive) on upstream tiles that must ALWAYS be suppressed so our
+// authoritative Vietnamese overlay renders cleanly without duplicates or disputed names.
+export const SUPPRESSED_UPSTREAM_SUBSTRINGS: readonly string[] = [
+  "south china sea",
+  "east vietnam sea",
+  "west philippine sea",
+  "nanhai",
+  "nan hai",
+  "biển đông",
+  "gulf of tonkin",
+  "beibu gulf",
+  "vịnh bắc bộ",
+  "paracel",
+  "xisha",
+  "sansha",
+  "yongxing",
+  "woody island",
+  "hoàng sa",
+  "spratly",
+  "nansha",
+  "kalayaan",
+  "trường sa",
+  "zhongsha",
+  "dongsha",
+  "pratas",
+  "scarborough",
+  "macclesfield",
+  "hainan",
+];
+
+// Exact case-insensitive translations for Chinese & regional names into Vietnamese
 export const VIETNAM_MAP_LABEL_OVERRIDES: Readonly<Record<string, string>> = {
-  // Seas — suppress "South China Sea" / "南海" so our authoritative "BIỂN ĐÔNG" layer renders cleanly
-  "South China Sea": "",
-  "Biển Đông": "",
-  "East Sea": "",
-  "East Vietnam Sea": "",
-  "West Philippine Sea": "",
-  "Nanhai": "",
-  "Nan Hai": "",
+  "gulf of thailand": "Vịnh Thái Lan",
+  "siam gulf": "Vịnh Thái Lan",
+  "haikou": "Hải Khẩu",
+  "haikou shi": "Hải Khẩu",
+  "sanya": "Tam Á",
+  "sanya shi": "Tam Á",
+  "danzhou": "Đam Châu",
+  "qionghai": "Quỳnh Hải",
+  "wenchang": "Văn Xương",
+  "wanning": "Vạn Ninh",
+  "dongfang": "Đông Phương",
+  "guangzhou": "Quảng Châu",
+  "shenzhen": "Thâm Quyến",
+  "nanning": "Nam Ninh",
+  "beihai": "Bắc Hải",
+  "zhanjiang": "Trạm Giang",
+  "fangchenggang": "Phòng Thành Cảng",
+  "qinzhou": "Khâm Châu",
+  "maoming": "Mậu Danh",
+  "yangjiang": "Dương Giang",
+  "zhuhai": "Châu Hải",
+  "foshan": "Phật Sơn",
+  "dongguan": "Đông Quản",
+  "shantou": "Sán Đầu",
+  "guangdong": "Quảng Đông",
+  "guangdong province": "Quảng Đông",
+  "guangxi": "Quảng Tây",
+  "guangxi zhuang autonomous region": "Quảng Tây",
+  "yunnan": "Vân Nam",
+  "kunming": "Côn Minh",
+  "fujian": "Phúc Kiến",
+  "xiamen": "Hạ Môn",
+  "fuzhou": "Phúc Châu",
+  "hong kong": "Hồng Kông",
+  "macau": "Ma Cao",
+  "macao": "Ma Cao",
+  "taiwan": "Đài Loan",
+  "taipei": "Đài Bắc",
+  "kaohsiung": "Cao Hùng",
+  "china": "Trung Quốc",
+  "people's republic of china": "Trung Quốc",
+  "vietnam": "Việt Nam",
+  "viet nam": "Việt Nam",
+  "cambodia": "Campuchia",
+  "laos": "Lào",
+  "thailand": "Thái Lan",
+  "myanmar": "Myanmar",
+  "philippines": "Philippines",
+  "malaysia": "Malaysia",
+  "indonesia": "Indonesia",
+  "singapore": "Singapore",
+  "brunei": "Brunei",
+  // Hanzi raw-name exact matches (when upstream tile omits name_en / name:latin)
+  "海口": "Hải Khẩu",
+  "海口市": "Hải Khẩu",
+  "三亚": "Tam Á",
+  "三亚市": "Tam Á",
+  "儋州": "Đam Châu",
+  "琼海": "Quỳnh Hải",
+  "文昌": "Văn Xương",
+  "万宁": "Vạn Ninh",
+  "东方": "Đông Phương",
+  "广州": "Quảng Châu",
+  "广州市": "Quảng Châu",
+  "深圳": "Thâm Quyến",
+  "深圳市": "Thâm Quyến",
+  "南宁": "Nam Ninh",
+  "南宁市": "Nam Ninh",
+  "北海": "Bắc Hải",
+  "湛江": "Trạm Giang",
+  "广东": "Quảng Đông",
+  "广东省": "Quảng Đông",
+  "广西": "Quảng Tây",
+  "云南": "Vân Nam",
+  "昆明": "Côn Minh",
+  "福建": "Phúc Kiến",
+  "香港": "Hồng Kông",
+  "澳门": "Ma Cao",
+  "澳門": "Ma Cao",
+  "台湾": "Đài Loan",
+  "台灣": "Đài Loan",
+  "台北": "Đài Bắc",
+  "中国": "Trung Quốc",
+  "中國": "Trung Quốc",
   "南海": "",
   "南中国海": "",
   "南中國海": "",
-  "Gulf of Tonkin": "",
-  "Beibu Gulf": "",
-  "Vịnh Bắc Bộ": "",
   "北部湾": "",
-  "Gulf of Thailand": "Vịnh Thái Lan",
-  "Siam Gulf": "Vịnh Thái Lan",
-
-  // Archipelagos — suppress upstream names (Paracel/Spratly/Xisha/Nansha/Sansha) replaced by our overlay
-  "Paracel Islands": "",
-  "Xisha Islands": "",
-  "Xisha": "",
-  "Xisha Qundao": "",
-  "Sansha": "",
-  "Sansha Shi": "",
-  "Sansha City": "",
-  "Yongxing": "",
-  "Yongxing Island": "",
-  "Woody Island": "",
-  "Hoàng Sa": "",
-  "Quần đảo Hoàng Sa": "",
+  "海南": "",
+  "海南岛": "",
+  "海南省": "",
   "西沙群岛": "",
   "西沙群島": "",
+  "南沙群岛": "",
+  "南沙群島": "",
+  "中沙群岛": "",
   "三沙": "",
   "三沙市": "",
   "永兴岛": "",
   "永興島": "",
-  "Spratly Islands": "",
-  "Nansha Islands": "",
-  "Nansha": "",
-  "Nansha Qundao": "",
-  "Kalayaan": "",
-  "Trường Sa": "",
-  "Quần đảo Trường Sa": "",
-  "南沙群岛": "",
-  "南沙群島": "",
-  "Zhongsha Islands": "",
-  "中沙群岛": "",
-
-  // Hainan Island — suppress upstream tile duplicate so our clean "Đảo Hải Nam" overlay renders once
-  "Hainan": "",
-  "Hainan Island": "",
-  "Hainan Sheng": "",
-  "Hainan Province": "",
-  "海南": "",
-  "海南岛": "",
-  "海南省": "",
-  "Haikou": "Hải Khẩu",
-  "Haikou Shi": "Hải Khẩu",
-  "海口": "Hải Khẩu",
-  "海口市": "Hải Khẩu",
-  "Sanya": "Tam Á",
-  "Sanya Shi": "Tam Á",
-  "三亚": "Tam Á",
-  "三亚市": "Tam Á",
-  "Danzhou": "Đam Châu",
-  "儋州": "Đam Châu",
-  "儋州市": "Đam Châu",
-  "Qionghai": "Quỳnh Hải",
-  "琼海": "Quỳnh Hải",
-  "Wenchang": "Văn Xương",
-  "文昌": "Văn Xương",
-  "Wanning": "Vạn Ninh",
-  "万宁": "Vạn Ninh",
-  "Dongfang": "Đông Phương",
-  "东方": "Đông Phương",
-  "Guangzhou": "Quảng Châu",
-  "广州": "Quảng Châu",
-  "广州市": "Quảng Châu",
-  "Shenzhen": "Thâm Quyến",
-  "深圳": "Thâm Quyến",
-  "深圳市": "Thâm Quyến",
-  "Nanning": "Nam Ninh",
-  "南宁": "Nam Ninh",
-  "南宁市": "Nam Ninh",
-  "Beihai": "Bắc Hải",
-  "北海": "Bắc Hải",
-  "Zhanjiang": "Trạm Giang",
-  "湛江": "Trạm Giang",
-  "Guangdong": "Quảng Đông",
-  "Guangdong Province": "Quảng Đông",
-  "广东": "Quảng Đông",
-  "广东省": "Quảng Đông",
-  "Guangxi": "Quảng Tây",
-  "Guangxi Zhuang Autonomous Region": "Quảng Tây",
-  "广西": "Quảng Tây",
-  "广西壮族自治区": "Quảng Tây",
-  "Yunnan": "Vân Nam",
-  "云南": "Vân Nam",
-  "云南省": "Vân Nam",
-  "Kunming": "Côn Minh",
-  "昆明": "Côn Minh",
-  "Fujian": "Phúc Kiến",
-  "福建": "Phúc Kiến",
-  "Hong Kong": "Hồng Kông",
-  "香港": "Hồng Kông",
-  "Macau": "Ma Cao",
-  "Macao": "Ma Cao",
-  "澳门": "Ma Cao",
-  "澳門": "Ma Cao",
-  "Taiwan": "Đài Loan",
-  "台湾": "Đài Loan",
-  "台灣": "Đài Loan",
-  "Taipei": "Đài Bắc",
-  "台北": "Đài Bắc",
-  "China": "Trung Quốc",
-  "People's Republic of China": "Trung Quốc",
-  "中国": "Trung Quốc",
-  "中國": "Trung Quốc",
-  "Vietnam": "Việt Nam",
-  "Viet Nam": "Việt Nam",
-  "Cambodia": "Campuchia",
-  "Laos": "Lào",
-  "Thailand": "Thái Lan",
 };
 
 export const VN_SOVEREIGNTY_FEATURES: FeatureCollection<Point, SovereigntyLabelProperties> = {
@@ -204,42 +211,100 @@ export const VN_SOVEREIGNTY_FEATURES: FeatureCollection<Point, SovereigntyLabelP
   ],
 };
 
-// Build a MapLibre expression that prefers Vietnamese overrides (case-insensitive), then name:vi,
-// then Latin/English, and never appends Chinese Hanzi (name:nonlatin).
+// CJK Radicals & Unified Ideographs start at U+2E80; all Latin & Vietnamese diacritics end at U+1EFF.
+// Any string starting >= "\u2E80" is non-Latin CJK and is rejected cleanly.
+const CJK_UNICODE_FLOOR = "\u2E80";
+
+function isNonEmptyLatinProperty(prop: string): unknown[] {
+  return [
+    "all",
+    ["has", prop],
+    ["!=", ["to-string", ["get", prop]], ""],
+    ["<", ["to-string", ["get", prop]], CJK_UNICODE_FLOOR],
+  ];
+}
+
+/**
+ * Builds a MapLibre text-field expression that:
+ * 1. Suppresses disputed/duplicate labels by substring (`South China Sea`, `Paracel`, `Spratly`, `Xisha`, `Nansha`, `Sansha`, `Hainan`, etc.).
+ * 2. Translates Chinese & regional names to Vietnamese.
+ * 3. Prefers `name:vi`, then Latin/English (`name:latin`, `name_en`, `name_int`), and strictly strips ALL CJK/Chinese characters (>= U+2E80 or `name:nonlatin`).
+ */
 export function buildVietnameseTextFieldExpression(): maplibregl.ExpressionSpecification {
+  const combinedLower: unknown[] = [
+    "downcase",
+    [
+      "concat",
+      ["to-string", ["coalesce", ["get", "name_en"], ""]],
+      "|",
+      ["to-string", ["coalesce", ["get", "name:latin"], ""]],
+      "|",
+      ["to-string", ["coalesce", ["get", "name_int"], ""]],
+      "|",
+      ["to-string", ["coalesce", ["get", "name"], ""]],
+    ],
+  ];
+
+  const suppressedChecks: unknown[] = ["any"];
+  for (const sub of SUPPRESSED_UPSTREAM_SUBSTRINGS) {
+    suppressedChecks.push(["in", sub, combinedLower]);
+  }
+
   const deduped = new Map<string, string>();
   for (const [key, value] of Object.entries(VIETNAM_MAP_LABEL_OVERRIDES)) {
     deduped.set(key.toLowerCase(), value);
   }
 
-  const matchOnEnglishOrLatin: unknown[] = [
+  const matchEnglishOrLatin: unknown[] = [
     "match",
-    ["downcase", ["coalesce", ["get", "name_en"], ["get", "name:latin"], ["get", "name"], ""]],
+    [
+      "downcase",
+      [
+        "to-string",
+        [
+          "coalesce",
+          ["get", "name_en"],
+          ["get", "name:latin"],
+          ["get", "name_int"],
+          "",
+        ],
+      ],
+    ],
   ];
-  const matchOnRawName: unknown[] = [
+  const matchRawName: unknown[] = [
     "match",
-    ["downcase", ["coalesce", ["get", "name"], ""]],
+    ["downcase", ["to-string", ["coalesce", ["get", "name"], ""]]],
   ];
 
   for (const [lowerKey, value] of deduped.entries()) {
-    matchOnEnglishOrLatin.push(lowerKey, value);
-    matchOnRawName.push(lowerKey, value);
+    matchEnglishOrLatin.push(lowerKey, value);
+    matchRawName.push(lowerKey, value);
   }
 
-  const fallbackVietnameseFirst = [
-    "coalesce",
-    ["get", "name:vi"],
-    ["get", "name:latin"],
-    ["get", "name_en"],
-    ["get", "name"],
+  const fallbackVietnameseAndLatinOnly: unknown[] = [
+    "case",
+    isNonEmptyLatinProperty("name:vi"),
+    ["to-string", ["get", "name:vi"]],
+    isNonEmptyLatinProperty("name:latin"),
+    ["to-string", ["get", "name:latin"]],
+    isNonEmptyLatinProperty("name_en"),
+    ["to-string", ["get", "name_en"]],
+    isNonEmptyLatinProperty("name_int"),
+    ["to-string", ["get", "name_int"]],
+    ["all", ["!", ["has", "name:nonlatin"]], isNonEmptyLatinProperty("name")],
+    ["to-string", ["get", "name"]],
     "",
   ];
 
-  // Check raw `name` (catches Hanzi-only tiles) before falling back to name:vi / Latin
-  matchOnRawName.push(fallbackVietnameseFirst);
-  matchOnEnglishOrLatin.push(matchOnRawName);
+  matchRawName.push(fallbackVietnameseAndLatinOnly);
+  matchEnglishOrLatin.push(matchRawName);
 
-  return matchOnEnglishOrLatin as maplibregl.ExpressionSpecification;
+  return [
+    "case",
+    suppressedChecks,
+    "",
+    matchEnglishOrLatin,
+  ] as unknown as maplibregl.ExpressionSpecification;
 }
 
 const TRANSIT_ANCHOR_LAYER_IDS = [
@@ -258,9 +323,9 @@ function findTransitBeforeId(map: maplibregl.Map): string | undefined {
 }
 
 /**
- * Localizes OpenFreeMap base symbol layers to Vietnamese (removing Hanzi nonlatin suffixes
- * and disputed "South China Sea" / Xisha / Nansha / Sansha labels) and mounts an authoritative
- * overlay for Biển Đông, Quần đảo Hoàng Sa (Việt Nam), Quần đảo Trường Sa (Việt Nam), and Đảo Hải Nam.
+ * Localizes all OpenFreeMap base symbol layers to Vietnamese/Latin only (0 Chinese Hanzi,
+ * 0 "South China Sea" / Xisha / Nansha / Sansha) and overlays dark-ink labels matching the map
+ * palette for Biển Đông, Vịnh Bắc Bộ, Đảo Hải Nam, Quần đảo Hoàng Sa (Việt Nam), and Quần đảo Trường Sa (Việt Nam).
  */
 export function applyVietnamSovereigntyOverlay(
   map: maplibregl.Map,
@@ -281,14 +346,14 @@ export function applyVietnamSovereigntyOverlay(
     const currentTextField = map.getLayoutProperty(layer.id, "text-field");
     if (!currentTextField) continue;
 
-    // Skip road highway shields (ref numbers)
+    // Skip road highway ref shields
     const serialized = JSON.stringify(currentTextField);
     if (serialized.includes('"ref"') && !serialized.includes('"name')) continue;
 
     try {
       map.setLayoutProperty(layer.id, "text-field", localizedTextField);
     } catch {
-      // Ignore layers whose style definition cannot be rewritten dynamically
+      // Ignore immutable layers
     }
   }
 
@@ -304,13 +369,12 @@ export function applyVietnamSovereigntyOverlay(
     });
   }
 
+  // Match the exact neutral dark-ink typography of the base map (Navy #0f172a in Light, Snow #f1f5f9 in Dark Radar)
   const isDark = theme === "dark";
-  const seaTextColor = isDark ? "#7dd3fc" : "#1d4ed8";
-  const seaHaloColor = isDark ? "#0b1120" : "#f8fafc";
-  const archipelagoTextColor = isDark ? "#fed7aa" : "#9a3412";
-  const archipelagoHaloColor = isDark ? "#0b1120" : "#ffffff";
-  const islandTextColor = isDark ? "#e2e8f0" : "#334155";
-  const islandHaloColor = isDark ? "#0b1120" : "#ffffff";
+  const primaryLabelColor = isDark ? "#f1f5f9" : "#0f172a";
+  const secondaryLabelColor = isDark ? "#cbd5e1" : "#1e293b";
+  const haloColor = isDark ? "#0b1120" : "#ffffff";
+  const dotColor = isDark ? "#e2e8f0" : "#0f172a";
   const beforeId = findTransitBeforeId(map);
 
   // 1. Authoritative sea labels (BIỂN ĐÔNG, VỊNH BẮC BỘ)
@@ -326,22 +390,22 @@ export function applyVietnamSovereigntyOverlay(
         layout: {
           "text-field": ["get", "label"],
           "text-font": ["Noto Sans Bold"],
-          "text-size": ["interpolate", ["linear"], ["zoom"], 3, 12, 6, 16, 9, 18],
-          "text-letter-spacing": 0.18,
+          "text-size": ["interpolate", ["linear"], ["zoom"], 3, 12, 6, 15, 9, 17],
+          "text-letter-spacing": 0.16,
           "text-allow-overlap": true,
         },
         paint: {
-          "text-color": seaTextColor,
-          "text-halo-color": seaHaloColor,
-          "text-halo-width": 2,
-          "text-opacity": 0.9,
+          "text-color": secondaryLabelColor,
+          "text-halo-color": haloColor,
+          "text-halo-width": 1.8,
+          "text-opacity": 0.85,
         },
       },
       beforeId,
     );
   } else {
-    map.setPaintProperty(VN_SOVEREIGNTY_SEA_LAYER_ID, "text-color", seaTextColor);
-    map.setPaintProperty(VN_SOVEREIGNTY_SEA_LAYER_ID, "text-halo-color", seaHaloColor);
+    map.setPaintProperty(VN_SOVEREIGNTY_SEA_LAYER_ID, "text-color", secondaryLabelColor);
+    map.setPaintProperty(VN_SOVEREIGNTY_SEA_LAYER_ID, "text-halo-color", haloColor);
   }
 
   // 2. Vietnamese island label (Đảo Hải Nam)
@@ -361,19 +425,19 @@ export function applyVietnamSovereigntyOverlay(
           "text-allow-overlap": true,
         },
         paint: {
-          "text-color": islandTextColor,
-          "text-halo-color": islandHaloColor,
-          "text-halo-width": 2,
+          "text-color": primaryLabelColor,
+          "text-halo-color": haloColor,
+          "text-halo-width": 1.8,
         },
       },
       beforeId,
     );
   } else {
-    map.setPaintProperty(VN_SOVEREIGNTY_ISLAND_LAYER_ID, "text-color", islandTextColor);
-    map.setPaintProperty(VN_SOVEREIGNTY_ISLAND_LAYER_ID, "text-halo-color", islandHaloColor);
+    map.setPaintProperty(VN_SOVEREIGNTY_ISLAND_LAYER_ID, "text-color", primaryLabelColor);
+    map.setPaintProperty(VN_SOVEREIGNTY_ISLAND_LAYER_ID, "text-halo-color", haloColor);
   }
 
-  // 3. Sovereign archipelago marker dots (Hoàng Sa & Trường Sa)
+  // 3. Subtle dark-ink archipelago marker dots (Hoàng Sa & Trường Sa)
   if (!map.getLayer(VN_SOVEREIGNTY_ARCHIPELAGO_DOT_LAYER_ID)) {
     map.addLayer(
       {
@@ -384,23 +448,24 @@ export function applyVietnamSovereigntyOverlay(
         minzoom: 2,
         maxzoom: 12,
         paint: {
-          "circle-radius": ["interpolate", ["linear"], ["zoom"], 3, 3.5, 7, 5.5],
-          "circle-color": "#f37021",
-          "circle-stroke-width": 2,
-          "circle-stroke-color": isDark ? "#0b1120" : "#ffffff",
+          "circle-radius": ["interpolate", ["linear"], ["zoom"], 3, 3, 7, 4.5],
+          "circle-color": dotColor,
+          "circle-stroke-width": 1.5,
+          "circle-stroke-color": haloColor,
         },
       },
       beforeId,
     );
   } else {
+    map.setPaintProperty(VN_SOVEREIGNTY_ARCHIPELAGO_DOT_LAYER_ID, "circle-color", dotColor);
     map.setPaintProperty(
       VN_SOVEREIGNTY_ARCHIPELAGO_DOT_LAYER_ID,
       "circle-stroke-color",
-      isDark ? "#0b1120" : "#ffffff",
+      haloColor,
     );
   }
 
-  // 4. Sovereign archipelago labels: Quần đảo Hoàng Sa (Việt Nam) & Quần đảo Trường Sa (Việt Nam)
+  // 4. Sovereign archipelago labels matching map dark ink: Quần đảo Hoàng Sa (Việt Nam) & Quần đảo Trường Sa (Việt Nam)
   if (!map.getLayer(VN_SOVEREIGNTY_ARCHIPELAGO_LABEL_LAYER_ID)) {
     map.addLayer(
       {
@@ -413,17 +478,17 @@ export function applyVietnamSovereigntyOverlay(
         layout: {
           "text-field": ["get", "label"],
           "text-font": ["Noto Sans Bold"],
-          "text-size": ["interpolate", ["linear"], ["zoom"], 3, 11, 6, 13, 9, 14],
-          "text-offset": [0, 1.15],
+          "text-size": ["interpolate", ["linear"], ["zoom"], 3, 11, 6, 12.5, 9, 13.5],
+          "text-offset": [0, 1.05],
           "text-anchor": "top",
           "text-justify": "center",
           "text-allow-overlap": true,
           "text-ignore-placement": true,
         },
         paint: {
-          "text-color": archipelagoTextColor,
-          "text-halo-color": archipelagoHaloColor,
-          "text-halo-width": 2.2,
+          "text-color": primaryLabelColor,
+          "text-halo-color": haloColor,
+          "text-halo-width": 2,
         },
       },
       beforeId,
@@ -432,12 +497,12 @@ export function applyVietnamSovereigntyOverlay(
     map.setPaintProperty(
       VN_SOVEREIGNTY_ARCHIPELAGO_LABEL_LAYER_ID,
       "text-color",
-      archipelagoTextColor,
+      primaryLabelColor,
     );
     map.setPaintProperty(
       VN_SOVEREIGNTY_ARCHIPELAGO_LABEL_LAYER_ID,
       "text-halo-color",
-      archipelagoHaloColor,
+      haloColor,
     );
   }
 }
