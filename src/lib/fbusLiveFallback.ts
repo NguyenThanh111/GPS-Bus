@@ -11,7 +11,7 @@ import type {
 } from "@/types/telemetry";
 
 const LIVE_FALLBACK_TIMEOUT_MS = 4500;
-const LIVE_FALLBACK_CACHE_TTL_MS = 900;
+const LIVE_FALLBACK_CACHE_TTL_MS = 350;
 const LOW_FUEL_PCT = 15;
 
 interface CachedFallback {

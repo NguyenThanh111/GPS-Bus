@@ -273,23 +273,17 @@ export function syncVehicleInterpolationTracks(
     const indexed = getIndexedPolylineForTrip(next.tripId, routeGeometries);
 
     // If raw live GPS (lat, lng) lies directly on the OSRM polyline (<50m) but its progressKm
-    // was estimated from stop-to-stop distances, project progressKm onto the polyline so
-    // curves and headings stay 0.00m road-locked instead of chord-cutting between 2s polls.
-    const rawSnapped = Boolean(existing && shouldSnapVehicle(existing.to, next));
-    if (
-      indexed &&
-      !isPoseAlignedToPolyline(nextPose, indexed)
-    ) {
+    // was estimated from stop-to-stop Haversine distances, project progressKm onto the OSRM
+    // polyline FIRST so consecutive live polls compare in the same OSRM arc-length space and
+    // glide smoothly at 60fps instead of snapping on every poll.
+    if (indexed && !isPoseAlignedToPolyline(nextPose, indexed)) {
       const projected = projectPointOntoPolylineKm(
         indexed,
         nextPose.lat,
         nextPose.lng,
         existing?.to.progressKm,
       );
-      if (
-        projected.distanceKm <= POLYLINE_ALIGNMENT_TOLERANCE_KM &&
-        (rawSnapped || !existing || projected.progressKm >= existing.to.progressKm - 0.005)
-      ) {
+      if (projected.distanceKm <= POLYLINE_ALIGNMENT_TOLERANCE_KM) {
         nextPose.progressKm = projected.progressKm;
       }
     }
@@ -313,8 +307,22 @@ export function syncVehicleInterpolationTracks(
       continue;
     }
 
+    // Ignore tiny backward GPS/projection jitter (<50m) so live buses never twitch backward
+    const backwardJitterKm = existing.to.progressKm - nextPose.progressKm;
+    if (
+      !reducedMotion &&
+      Number.isFinite(backwardJitterKm) &&
+      backwardJitterKm > 0 &&
+      backwardJitterKm < POLYLINE_ALIGNMENT_TOLERANCE_KM
+    ) {
+      existing.state = next;
+      existing.lastReceivedMs = nowMs;
+      continue;
+    }
+
     const geometryUpgraded = hasGeometryUpgradedOrSwitched(existing.geometry, alignedGeometry);
-    if (reducedMotion || geometryUpgraded || rawSnapped) {
+    const snapped = shouldSnapVehicle(existing.to, nextPose);
+    if (reducedMotion || geometryUpgraded || snapped) {
       tracks.set(next.tripId, {
         from: nextPose,
         to: nextPose,
